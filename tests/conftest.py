@@ -117,6 +117,9 @@ def reset_caches():
     credentials = sys.modules.get("mvibe_auth._oidc_credentials")
     if credentials:
         credentials.clear_oidc_token_cache()
+    profiles = sys.modules.get("mvibe_auth.profiles")
+    if profiles:
+        profiles.reset_profile_cache()
     tls = sys.modules.get("mvibe_auth.http")
     if tls:
         tls.build_ssl_context.cache_clear()
@@ -150,6 +153,22 @@ def anyio_backend():
 @pytest.fixture
 def clock():
     return Clock()
+
+
+@pytest.fixture
+def keyring_values(monkeypatch):
+    """An in-memory keyring backing store shared by get_password/set_password."""
+    values: dict[tuple[str, str], str] = {}
+
+    def get_password(service, entry):
+        return values.get((service, entry))
+
+    def set_password(service, entry, value):
+        values[(service, entry)] = value
+
+    monkeypatch.setattr(keyring, "get_password", get_password)
+    monkeypatch.setattr(keyring, "set_password", set_password)
+    return values
 
 
 @pytest.fixture
