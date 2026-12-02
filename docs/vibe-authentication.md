@@ -103,10 +103,17 @@ Normal Vibe browser sign-in -> native Vibe keyring credential
                             Mistral inference
 ```
 
-Each request reads the exact native keyring entry again. A credential replacement
-made by normal Vibe is therefore visible to the next request. Native Vibe owns
-sign-in and renewal; mvibe does not refresh this opaque credential itself. If it
-is missing or rejected, sign in through normal Vibe and retry deliberately.
+In native mode each request reads the exact native keyring entry again, so a
+credential replacement made by normal Vibe is visible to the next request. With
+an active Vibe profile, the session instead reads that profile's encrypted
+snapshot; the feature is therefore the live native credential plus optional
+encrypted snapshots, one active at a time. Native Vibe remains the owner of
+sign-in and renewal in both cases: mvibe does not refresh this opaque credential
+itself, and a saved snapshot is refreshed only by re-running
+`profile save <id> --replace` after a Vibe credential change. If the effective
+credential is missing or rejected, sign in through normal Vibe and retry
+deliberately, re-saving the active profile first if one is selected. See
+[Vibe account profiles](account-profiles.md).
 
 On macOS the reader uses `/usr/bin/security` with fixed service/account arguments
 and a bounded timeout. Other platforms use Python keyring. The reader performs

@@ -138,6 +138,40 @@ The marker is never
 an upstream API key. Each inference request reloads current credentials through
 the helper; streams and tool calls pass through and cancellation closes work.
 
+## Vibe account profiles
+
+With `authSource: "existing-vibe"`, the provider can read an active saved Vibe
+profile instead of the live native keyring. Profiles are an existing-login
+feature and are ignored in OIDC mode. See
+[Vibe account profiles](account-profiles.md) for the CLI and storage details.
+
+The optional `providerName` option overrides the provider display name. It must
+be a non-empty trimmed string of at most 64 code points with no control
+characters. When set, it always wins. Otherwise the active profile's display
+name is used, falling back to `Mistral-Vibe` when no profile is active. The
+stable provider ID remains `vibe-oidc`.
+
+The provider reads `profiles.v1.json` (a small local metadata file) at startup
+and again on every poll tick (1000 ms). When an active profile is present, it
+calls the helper's optional `profile.status` method, which returns
+`{ "active", "name", "revision" }` from metadata only — never credentials or the
+network — with `""` values for native mode. The file is the local claim about
+the selected account and `profile.status` is the helper's execution claim; they
+must agree. On any disagreement the provider sets a fatal guard and refuses to
+serve requests, rather than silently falling back to the native credential.
+This fail-closed guard also covers a data-directory mismatch (for example
+`XDG_DATA_HOME` differing between the shell and the app) and a stale or corrupt
+metadata claim.
+
+`profile.status` requires a matching `mvibe-auth` **3.3 or newer** helper. A new
+plugin with an old helper gets `unknown_method`; with an active profile that
+fails setup at startup, and if a profile becomes active at runtime the fatal
+guard is set. In native mode a new plugin keeps working with an old helper and
+keeps polling the file. An agreed name change reloads only the display name; an
+agreed `active` or `revision` change clears the published catalog before
+re-discovery so the previous account's models never remain selectable under the
+new name.
+
 ## Discover models and metadata
 
 After connection the plugin queries authenticated `/v1/models`. Account
