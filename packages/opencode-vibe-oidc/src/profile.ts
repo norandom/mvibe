@@ -207,7 +207,12 @@ export function createProfileController(input: ProfileControllerInput) {
       helper = await input.status();
     } catch (error) {
       if (isUnknownMethod(error)) throw new BridgeError("setup", UNSUPPORTED_GUARD);
-      throw error;
+      // Protocol/version problems must stop setup; a transient helper failure
+      // only gets a diagnostic so registration can complete and requests can
+      // report the real authentication failure.
+      if (error instanceof BridgeError && !["transient", "exit", "timeout", "closed", "busy", "transport"].includes(error.code)) throw error;
+      report("Vibe profile status is unavailable during setup; registration continues.");
+      return;
     }
     if (helper.active !== currentProfileId || helper.revision !== currentRevision) {
       await setGuard(DISAGREE_GUARD);

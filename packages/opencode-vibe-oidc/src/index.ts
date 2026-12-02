@@ -94,10 +94,12 @@ export async function setupVibe(ctx: RegistrationContext) {
   let closing: Promise<void> | undefined;
   const cleanup = () => closing ??= (async () => {
     events.abort(); catalog.close();
-    // Stop the profile poller before disposing the helper so an in-flight
-    // profile.status round-trip cannot race bridge teardown; its result still
-    // joins the allSettled set so a stop failure counts as cleanup failure.
-    const results = await Promise.allSettled([...(profile ? [profile.stop()] : []), bridge.dispose(), ...[...registrations].reverse().map(registration => registration.dispose())]);
+    // Stop the profile poller and await any in-flight profile.status round-trip
+    // before disposing the helper, so teardown cannot interrupt a poll. A stop
+    // failure still counts as cleanup failure via the allSettled set.
+    const results = profile
+      ? [...await Promise.allSettled([profile.stop()]), ...await Promise.allSettled([bridge.dispose(), ...[...registrations].reverse().map(registration => registration.dispose())])]
+      : await Promise.allSettled([bridge.dispose(), ...[...registrations].reverse().map(registration => registration.dispose())]);
     if (results.some(result => result.status === "rejected")) throw new BridgeError("cleanup", "Vibe OIDC cleanup failed; restart the provider before retrying.");
   })();
   // Each registration phase labels itself so a setup failure names the failing

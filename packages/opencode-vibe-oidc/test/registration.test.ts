@@ -119,6 +119,19 @@ test("providerName overrides the display name for provider and integration", asy
   } finally { await cleanup(); }
 });
 
+test("test_providerName_code_point_bound_is_surrogate_safe", async () => {
+  const f = fixture();
+  Object.assign(f.ctx.options, { providerName: "😀".repeat(64) });
+  const cleanup = await setupVibe(f.ctx);
+  try {
+    expect(f.providers[0]).toMatchObject({ info: { name: "😀".repeat(64) } });
+  } finally { await cleanup(); }
+  const tooLong = fixture();
+  Object.assign(tooLong.ctx.options, { providerName: "😀".repeat(65) });
+  await expect(setupVibe(tooLong.ctx)).rejects.toThrow("providerName");
+  expect(tooLong.providers).toEqual([]);
+});
+
 test.each(["", "   ", "x".repeat(65), "bad\nname"])("invalid providerName is rejected before registration %j", async providerName => {
   const f = fixture();
   Object.assign(f.ctx.options, { providerName });

@@ -41,6 +41,57 @@ def test_invalid_id_and_duplicate_save(keyring_values, monkeypatch):
     assert profile_cli.main(["save", "work"]) == 2
 
 
+def test_bare_use_requires_a_target(keyring_values, monkeypatch):
+    monkeypatch.setattr(profiles, "capture_native_credential", lambda: "secret")
+    assert profile_cli.main(["save", "work"]) == 0
+    assert profile_cli.main(["use", "work"]) == 0
+    assert profile_cli.main(["use"]) == 2
+    assert profiles.read_state().active == "work"
+
+
+def test_use_refuses_a_profile_without_a_saved_credential(keyring_values, monkeypatch):
+    monkeypatch.setattr(profiles, "capture_native_credential", lambda: "secret")
+    assert profile_cli.main(["save", "work"]) == 0
+    profiles.credentials_path().unlink()
+    assert profile_cli.main(["use", "work"]) == 1
+    assert profiles.read_state().active is None
+
+
+def test_errors_are_actionable_and_list_available_ids(keyring_values, monkeypatch, capsys):
+    monkeypatch.setattr(profiles, "capture_native_credential", lambda: "secret")
+    assert profile_cli.main(["save", "work"]) == 0
+    capsys.readouterr()
+    assert profile_cli.main(["use", "personal"]) == 2
+    error = capsys.readouterr().err
+    assert "personal" in error and "work" in error and "secret" not in error
+    assert profile_cli.main(["save", "work"]) == 2
+    assert "--replace" in capsys.readouterr().err
+    assert profile_cli.main(["use", "work"]) == 0
+    capsys.readouterr()
+    assert profile_cli.main(["remove", "work"]) == 2
+    assert "--force" in capsys.readouterr().err
+
+
+def test_list_reports_saved_at(keyring_values, monkeypatch, capsys):
+    monkeypatch.setattr(profiles, "capture_native_credential", lambda: "secret")
+    record = profiles.save_profile("work")
+    assert profile_cli.main(["list"]) == 0
+    assert record.saved_at in capsys.readouterr().out
+
+
+def test_remove_drops_credential_orphans(keyring_values, monkeypatch):
+    monkeypatch.setattr(profiles, "capture_native_credential", lambda: "secret")
+    assert profile_cli.main(["save", "work"]) == 0
+    assert profile_cli.main(["save", "personal"]) == 0
+    # Simulate an interrupted save that left a credential without metadata.
+    profiles.remove_profile("personal")
+    entries = profiles._read_entries()
+    entries["orphan"] = {"credential": "orphan-secret", "revision": "r", "saved_at": "2026-12-02T00:00:00Z"}
+    profiles._write_entries(entries)
+    profiles.remove_profile("work")
+    assert set(profiles._read_entries()) == set()
+
+
 def test_main_routes_profile_subcommand(keyring_values, monkeypatch):
     monkeypatch.setattr(profiles, "capture_native_credential", lambda: "secret")
     monkeypatch.setattr("sys.argv", ["mvibe_auth", "profile", "save", "work", "--name", "Рабочий Vibe"])

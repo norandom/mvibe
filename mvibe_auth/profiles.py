@@ -104,7 +104,8 @@ def read_state() -> ProfileState:
     except FileNotFoundError:
         return ProfileState(active=None, profiles={})
     except OSError:
-        raise ProfileError("invalid") from None
+        # Unreadable metadata is an I/O failure, not a schema problem.
+        raise ProfileError("transient") from None
     try:
         data = json.loads(raw)
     except (ValueError, json.JSONDecodeError):
@@ -178,9 +179,12 @@ def save_profile(profile_id: str, *, name: str | None = None, replace: bool = Fa
         revision = secrets.token_hex(16)
         saved_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         record = ProfileRecord(id=profile_id, name=display, revision=revision, saved_at=saved_at)
+        profiles = {**state.profiles, profile_id: record}
+        # Repair any credential orphaned by an interrupted mutation.
+        entries = {pid: entry for pid, entry in entries.items() if pid in profiles}
         entries[profile_id] = {"credential": credential, "revision": revision, "saved_at": saved_at}
         _write_entries(entries)
-        _write_metadata(ProfileState(active=state.active, profiles={**state.profiles, profile_id: record}))
+        _write_metadata(ProfileState(active=state.active, profiles=profiles))
         return record
 
 
@@ -189,8 +193,13 @@ def use_profile(profile_id: str | None) -> None:
         validate_profile_id(profile_id)
     with _profile_lock():
         state = read_state()
-        if profile_id is not None and profile_id not in state.profiles:
-            raise ProfileError("invalid")
+        if profile_id is not None:
+            if profile_id not in state.profiles:
+                raise ProfileError("invalid")
+            # Switching to a profile without a saved snapshot would make every
+            # request fail with `missing`; refuse the switch instead.
+            if profile_id not in _read_entries():
+                raise ProfileError("missing")
         _write_metadata(ProfileState(active=profile_id, profiles=state.profiles))
 
 
@@ -215,14 +224,13 @@ def remove_profile(profile_id: str, *, force: bool = False) -> None:
             raise ProfileError("invalid")
         if state.active == profile_id and not force:
             raise ProfileError("invalid")
-        entries = _read_entries()
-        entries.pop(profile_id, None)
         # Metadata first, then the encrypted store; an active removal switches
         # to native before the credential snapshot is dropped.
         new_active = None if state.active == profile_id else state.active
         new_profiles = {pid: record for pid, record in state.profiles.items() if pid != profile_id}
         _write_metadata(ProfileState(active=new_active, profiles=new_profiles))
-        _write_entries(entries)
+        # Rewriting from current metadata also drops credential orphans.
+        _write_entries({pid: entry for pid, entry in _read_entries().items() if pid in new_profiles})
 
 
 def active_credential() -> tuple[str | None, ProfileRecord | None]:

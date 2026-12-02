@@ -57,6 +57,7 @@ function controllerFixture(options: {
   providerName?: string;
   connected?: boolean;
   status?: () => Promise<ProfileClaim>;
+  report?: (message: string) => void;
 } = {}) {
   const calls: string[] = [];
   let read: ProfileRead = options.initial ?? { kind: "native" };
@@ -76,7 +77,7 @@ function controllerFixture(options: {
     ...(options.providerName === undefined ? {} : { providerName: options.providerName }),
     initial: options.initial ?? { kind: "native" },
     timer,
-    report: () => {},
+    report: message => { if (options.report) options.report(message); },
   });
   return { controller, calls, setRead: (value: ProfileRead) => { read = value; }, statusCalls: () => statusCalls, fire: () => timers.shift()?.() };
 }
@@ -187,6 +188,41 @@ test("test_revision_disagreement_guard", async () => {
   });
   await profile.controller.tick();
   expect(profile.controller.guard()).toContain("disagree");
+});
+
+test("test_invalid_non_active_profile_entry_is_invalid_metadata", () => {
+  const root = mkdtempSync(join(tmpdir(), "vibe-profile-"));
+  try {
+    const path = join(root, "profiles.v1.json");
+    writeFileSync(path, JSON.stringify({
+      version: 1, active: "work",
+      profiles: {
+        work: { name: "Work", revision: "r", saved_at: "2026-12-02T00:00:00Z" },
+        other: { name: "bad\nname", revision: "r", saved_at: "2026-12-02T00:00:00Z" },
+      },
+    }));
+    expect(readProfileState(path)).toEqual({ kind: "invalid" });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("test_verify_reports_transient_helper_errors_instead_of_aborting_setup", async () => {
+  const messages: string[] = [];
+  const profile = controllerFixture({
+    initial: { kind: "profile", claim: { active: "work", name: "Work", revision: "r" } },
+    status: async () => { throw new BridgeError("transient"); },
+    report: message => messages.push(message),
+  });
+  await expect(profile.controller.verify()).resolves.toBeUndefined();
+  expect(messages.join(" ")).toContain("unavailable during setup");
+  expect(profile.controller.guard()).toBeUndefined();
+});
+
+test("test_verify_still_fails_setup_on_unknown_method", async () => {
+  const profile = controllerFixture({
+    initial: { kind: "profile", claim: { active: "work", name: "Work", revision: "r" } },
+    status: async () => { throw new BridgeError("unknown_method"); },
+  });
+  await expect(profile.controller.verify()).rejects.toThrow("matching mvibe-auth");
 });
 
 test("native recovery clears a guard set while the file was invalid", async () => {
