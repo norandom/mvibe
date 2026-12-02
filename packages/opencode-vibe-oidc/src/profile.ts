@@ -179,9 +179,10 @@ export function createProfileController(input: ProfileControllerInput) {
     lastHelper = claim;
   };
 
-  // An account switch (including native ↔ profile) invalidates then refreshes;
-  // a same-account rename only reloads the display name. Both clear any guard,
-  // but they own the catalog repair so the guard-clear refresh is not repeated.
+  // An account switch (including native ↔ profile) invalidates then refreshes,
+  // which itself repairs a poisoned catalog, so it clears any guard directly.
+  // A same-account rename only reloads the display name and has no catalog repair
+  // of its own, so it routes through clearGuard() to refresh if a guard was set.
   const applySwitch = async (claim: ProfileClaim): Promise<void> => {
     adopt(claim);
     guardMessage = undefined;
@@ -190,7 +191,7 @@ export function createProfileController(input: ProfileControllerInput) {
   };
   const applyRename = async (claim: ProfileClaim): Promise<void> => {
     adopt(claim);
-    guardMessage = undefined;
+    await clearGuard();
     await input.reload();
   };
 
@@ -227,9 +228,13 @@ export function createProfileController(input: ProfileControllerInput) {
       return;
     }
     const localClaim: ProfileClaim = local.kind === "profile" ? local.claim : NATIVE_CLAIM;
-    // Native polling is cheap once the helper and file have agreed on native;
-    // no helper round-trip until the file shows a profile.
-    if (local.kind === "native" && lastHelper !== undefined && lastHelper.active === "") return;
+    // Native polling stays cheap once the helper and file agree on native, but a
+    // guard raised earlier (e.g. a transiently invalid file) must still clear
+    // and refresh here; no helper round-trip is needed to do so.
+    if (local.kind === "native" && lastHelper !== undefined && lastHelper.active === "") {
+      await clearGuard();
+      return;
+    }
     if (unsupported && local.kind === "native") {
       await clearGuard();
       return;
@@ -254,9 +259,9 @@ export function createProfileController(input: ProfileControllerInput) {
       }
       return;
     }
-    // The local file and the helper must agree on the active profile; the
-    // revision is a change token compared against lastHelper, not a guard.
-    if (localClaim.active !== helper.active) {
+    // The local file and the helper must agree on both the active profile and
+    // its revision; a divergence in either is a fatal guard, never a switch.
+    if (localClaim.active !== helper.active || localClaim.revision !== helper.revision) {
       await setGuard(DISAGREE_GUARD);
       return;
     }
