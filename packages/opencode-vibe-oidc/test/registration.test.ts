@@ -2,9 +2,12 @@ import { test, expect, spyOn } from "bun:test";
 import { Plugin, Model, Provider } from "@opencode/plugin";
 import plugin, { setupVibe } from "../src/index.js";
 import type { RegistrationContext } from "../src/index.js";
-import { StdioBridge } from "../src/bridge.js";
+import { BridgeError, StdioBridge } from "../src/bridge.js";
 import { ControlledHTTP } from "./preload.js";
 import type { LanguageModelV3 } from "@ai-sdk/provider";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 
 async function flushUntil(predicate: () => boolean, label: string, attempts = 1_000): Promise<void> {
   for (let i = 0; i < attempts && !predicate(); i++) await Promise.resolve();
@@ -76,6 +79,81 @@ function fixture(options: Plugin.Context["options"] = { audience: "https://infer
   const connectAs = (id: string, event = "integration.updated") => { active = { type: "credential", id, label: "Vibe", method: "key" }; emit(event); };
   return { ctx, providers, methods, disposed, hooks, hostModels, integrations, readProvider: () => editorCallback?.(providerEditor as ProviderEditor), connect: (event = "integration.updated") => connectAs("connection-one", event), connectAs, disconnect: (event = "integration.updated") => { active = undefined; emit("credential.switched"); } };
 }
+
+/** Point every profile data-directory env var at a temp directory containing an
+ * active "work" profile named Рабочий Vibe; returns a restore function. */
+function tempProfileMetadata(): () => void {
+  const root = mkdtempSync(join(tmpdir(), "vibe-profile-"));
+  const saved: Record<string, string | undefined> = {};
+  for (const key of ["LOCALAPPDATA", "HOME", "USERPROFILE", "XDG_DATA_HOME"]) saved[key] = process.env[key];
+  const dir = join(root, "mvibe-auth");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "profiles.v1.json"), JSON.stringify({
+    version: 1, active: "work",
+    profiles: { work: { name: "Рабочий Vibe", revision: "r", saved_at: "2026-12-02T00:00:00Z" } },
+  }));
+  process.env.LOCALAPPDATA = root;
+  process.env.HOME = root;
+  process.env.USERPROFILE = root;
+  process.env.XDG_DATA_HOME = root;
+  return () => {
+    for (const key of ["LOCALAPPDATA", "HOME", "USERPROFILE", "XDG_DATA_HOME"]) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+    rmSync(root, { recursive: true, force: true });
+  };
+}
+
+test("providerName overrides the display name for provider and integration", async () => {
+  const f = fixture();
+  Object.assign(f.ctx.options, { providerName: "My Vibe" });
+  const cleanup = await setupVibe(f.ctx);
+  try {
+    expect(f.providers[0]).toMatchObject({ info: { name: "My Vibe" } });
+    expect([...f.integrations.values()]).toEqual([{ id: "vibe-oidc", name: "My Vibe" }]);
+  } finally { await cleanup(); }
+});
+
+test.each(["", "   ", "x".repeat(65), "bad\nname"])("invalid providerName is rejected before registration %j", async providerName => {
+  const f = fixture();
+  Object.assign(f.ctx.options, { providerName });
+  await expect(setupVibe(f.ctx)).rejects.toThrow("providerName");
+  expect(f.providers).toEqual([]);
+});
+
+test("active profile supplies the display name from metadata", async () => {
+  const restore = tempProfileMetadata();
+  const f = fixture();
+  Object.assign(f.ctx.options, { authSource: "existing-vibe" });
+  const request = spyOn(StdioBridge.prototype, "request").mockImplementation((async (method: string) => {
+    if (method === "profile.status") return { active: "work", name: "Рабочий Vibe", revision: "r" };
+    return { signed_in: true, config_match: true };
+  }) as StdioBridge["request"]);
+  let cleanup: (() => Promise<void>) | undefined;
+  try {
+    cleanup = await setupVibe(f.ctx);
+    expect(f.providers[0]).toMatchObject({ info: { name: "Рабочий Vibe" } });
+    expect([...f.integrations.values()]).toEqual([{ id: "vibe-oidc", name: "Рабочий Vibe" }]);
+  } finally {
+    await cleanup?.();
+    request.mockRestore();
+    restore();
+  }
+});
+
+test("test_active_profile_with_unsupported_helper_rejects_setup", async () => {
+  const restore = tempProfileMetadata();
+  const f = fixture();
+  Object.assign(f.ctx.options, { authSource: "existing-vibe" });
+  const request = spyOn(StdioBridge.prototype, "request").mockImplementation((async (method: string) => {
+    if (method === "profile.status") throw new BridgeError("unknown_method");
+    return { signed_in: true, config_match: true };
+  }) as StdioBridge["request"]);
+  try {
+    await expect(setupVibe(f.ctx)).rejects.toThrow("matching mvibe-auth");
+  } finally { request.mockRestore(); restore(); }
+});
 
 test("distinct production V2 provider registers only browser command, preserves argv", async () => {
   const f = fixture();

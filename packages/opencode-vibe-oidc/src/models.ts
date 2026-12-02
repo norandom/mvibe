@@ -330,6 +330,16 @@ export function createModelCatalog(input: {
       clearDeadline();
       clear();
     },
+    // Account boundary: fail closed immediately (clear the published catalog)
+    // and reload before any later discovery, so a profile switch never exposes
+    // the previous account's models. Superseding any in-flight refresh is left
+    // to the generation check; the reload here is the caller-visible repair.
+    async invalidate() {
+      if (closed) return;
+      generation++;
+      clear();
+      await input.reload();
+    },
     async refresh() {
       if (closed) return;
       pending = run();

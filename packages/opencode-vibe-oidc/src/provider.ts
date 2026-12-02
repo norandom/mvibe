@@ -10,7 +10,7 @@ import { createGateRecord, MODELS_KEY, type GateRecord, type UpstreamGate } from
 export type ProviderFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 /** `gate` schedules every upstream attempt (pacing, rate-limit holds and re-sends);
  * without one, each fetch sends exactly once. */
-export type ProviderFetchOptions = CaptureOptions & { diagnostics?: boolean; authSource?: "existing-vibe" | "oidc"; capture?: ReturnType<typeof createHttpCapture>; gate?: Pick<UpstreamGate, "run"> };
+export type ProviderFetchOptions = CaptureOptions & { diagnostics?: boolean; authSource?: "existing-vibe" | "oidc"; capture?: ReturnType<typeof createHttpCapture>; gate?: Pick<UpstreamGate, "run">; profileGuard?: () => string | undefined; profileHint?: () => string | undefined };
 const credentialHeaders = new Set(["authorization", "x-external-organization-id", "x-external-workspace-id"]);
 const clientMetadataHeaders = new Set(["user-agent"]);
 const EMBEDDINGS_KEY = "embeddings";
@@ -51,7 +51,9 @@ function gateKey(endpoint: string, model: unknown): string {
 
 export function createProviderFetch(bridge: Pick<StdioBridge, "request">, audience: string, transport: ProviderFetch = globalThis.fetch, options: ProviderFetchOptions = {}): ProviderFetch & Pick<typeof globalThis.fetch, "preconnect"> {
   const nativeSignInHint = "Sign in through normal Vibe, then retry; credentials are read from the native keyring.";
-  const authenticationHint = options.authSource === "existing-vibe" ? nativeSignInHint : "Run OpenCode Vibe OIDC sign-in with the configured helper runtime; verify tenant access.";
+  // A profile re-save hint (existing-vibe only) outranks the generic sign-in
+  // hints; otherwise existing-vibe reuses the native keyring guidance.
+  const authenticationHint = (): string => options.profileHint?.() ?? (options.authSource === "existing-vibe" ? nativeSignInHint : "Run OpenCode Vibe OIDC sign-in with the configured helper runtime; verify tenant access.");
   const capture = options.capture ?? createHttpCapture(options);
   const base = new URL(providerBaseURL(audience));
   const paths = new Set(["models", "chat/completions", "embeddings"].map(path => base.pathname + "/" + path));
@@ -67,6 +69,10 @@ export function createProviderFetch(bridge: Pick<StdioBridge, "request">, audien
     // What the gate did for this request; set only when a gate runs it.
     let record: GateRecord | undefined;
     try {
+      // A profile guard fails closed before any resolve or send: while a Vibe
+      // profile is active but unusable, never fall back to native auth.
+      const guardMessage = options.profileGuard?.();
+      if (guardMessage) throw new BridgeError("incompatible", guardMessage);
       const request = new Request(input, init);
       signal = request.signal;
       if (request.signal.aborted) throw new BridgeError("cancelled");
@@ -75,7 +81,7 @@ export function createProviderFetch(bridge: Pick<StdioBridge, "request">, audien
       // Only names from the destination guard reach diagnostics, never URLs.
       diagnostic.endpoint = target.pathname.slice(base.pathname.length + 1);
       diagnostic.phase = "authentication";
-      diagnostic.hint = authenticationHint;
+      diagnostic.hint = authenticationHint();
       const chat = target.pathname === base.pathname + "/chat/completions" && request.method === "POST";
       let requestContext: RequestContext = {};
       const encodedContext = request.headers.get(REQUEST_CONTEXT_HEADER);
@@ -110,7 +116,7 @@ export function createProviderFetch(bridge: Pick<StdioBridge, "request">, audien
       const attempt = async (): Promise<Response> => {
         if (request.signal.aborted) throw new BridgeError("cancelled");
         diagnostic.phase = "authentication";
-        diagnostic.hint = authenticationHint;
+        diagnostic.hint = authenticationHint();
         const snapshot = await bridge.request("resolve", { target_url: target.href, ...(chat ? { request_context: requestContext } : {}) }, request.signal);
         if (request.signal.aborted) throw new BridgeError("cancelled");
         if (snapshot.target !== target.href || !Number.isFinite(snapshot.expires_at) || snapshot.expires_at <= Date.now() / 1000) throw new BridgeError("snapshot", "Authentication helper returned an unusable request snapshot.");
@@ -159,7 +165,7 @@ export function createProviderFetch(bridge: Pick<StdioBridge, "request">, audien
       diagnostic.outcome = response.status >= 400 ? "upstream_error" : "headers_received";
       diagnostic.hint = ({
         400: "Check tool schema and request fields against the selected model capabilities.",
-        401: options.authSource === "existing-vibe" ? nativeSignInHint : "Run OpenCode Vibe OIDC sign-in again; verify account and tenant access.",
+        401: authenticationHint(),
         403: "Check Vibe tenant and model access; OpenCode owns tool permissions.",
         422: "Check tool schema and reasoning history serialization against the selected model; update the provider before an explicit retry.",
         429: "Respect upstream rate limits before an explicit retry; no inference was replayed.",
@@ -184,7 +190,15 @@ export function createProviderFetch(bridge: Pick<StdioBridge, "request">, audien
         diagnostic.outcome = "cancelled";
         diagnostic.hint = "Request cancelled; inspect OpenCode state before any explicit retry.";
       }
-      if (error instanceof BridgeError) throw error;
+      if (error instanceof BridgeError) {
+        // A missing or rejected helper credential surfaces the profile re-save
+        // hint when one exists; never attach the hint to an unrelated error.
+        if (error.code === "missing" || error.code === "rejected") {
+          const hint = options.profileHint?.();
+          if (hint) throw new BridgeError(error.code, hint);
+        }
+        throw error;
+      }
       throw new BridgeError("request", "Provider request failed; retry explicitly or sign in again if needed.");
     } finally {
       if (options.diagnostics === true) {
