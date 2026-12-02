@@ -5,8 +5,9 @@ import type { RegistrationContext } from "../src/index.js";
 import { BridgeError, StdioBridge } from "../src/bridge.js";
 import { ControlledHTTP } from "./preload.js";
 import type { LanguageModelV3 } from "@ai-sdk/provider";
+import { profileStatePath } from "../src/profile.js";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 async function flushUntil(predicate: () => boolean, label: string, attempts = 1_000): Promise<void> {
@@ -86,16 +87,19 @@ function tempProfileMetadata(): () => void {
   const root = mkdtempSync(join(tmpdir(), "vibe-profile-"));
   const saved: Record<string, string | undefined> = {};
   for (const key of ["LOCALAPPDATA", "HOME", "USERPROFILE", "XDG_DATA_HOME"]) saved[key] = process.env[key];
-  const dir = join(root, "mvibe-auth");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "profiles.v1.json"), JSON.stringify({
-    version: 1, active: "work",
-    profiles: { work: { name: "Рабочий Vibe", revision: "r", saved_at: "2026-12-02T00:00:00Z" } },
-  }));
   process.env.LOCALAPPDATA = root;
   process.env.HOME = root;
   process.env.USERPROFILE = root;
   process.env.XDG_DATA_HOME = root;
+  // Resolve the metadata path from the platform data-directory rules after the
+  // env override, so the fixture also covers darwin's `~/Library/Application
+  // Support` layout (and linux's XDG fallback), not just win32's LOCALAPPDATA.
+  const path = profileStatePath();
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({
+    version: 1, active: "work",
+    profiles: { work: { name: "Рабочий Vibe", revision: "r", saved_at: "2026-12-02T00:00:00Z" } },
+  }));
   return () => {
     for (const key of ["LOCALAPPDATA", "HOME", "USERPROFILE", "XDG_DATA_HOME"]) {
       if (saved[key] === undefined) delete process.env[key];
