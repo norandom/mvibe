@@ -130,10 +130,12 @@ root calculation.
   "profiles": {
     "work": {
       "name": "Рабочий Vibe",
+      "revision": "7f4c2a9e6b1d4f0a8c3e5d7b9a1f2c4e",
       "saved_at": "2026-12-02T12:00:00Z"
     },
     "personal": {
       "name": "Личный Vibe",
+      "revision": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
       "saved_at": "2026-12-02T12:05:00Z"
     }
   }
@@ -143,7 +145,10 @@ root calculation.
 - `active` is a profile ID or `null`.
 - `name` is the user-chosen display name, UTF-8, 1-64 characters after
   trimming, no control characters.
-- `saved_at` is an ISO-8601 UTC timestamp.
+- `revision` is a random non-secret token generated on every `profile save`.
+  It changes when the credential snapshot is replaced, even if the ID, name and
+  `saved_at` second are unchanged.
+- `saved_at` is an ISO-8601 UTC timestamp for display.
 - Missing file means native mode.
 - A present but invalid file is an error, not a reason to use native mode.
 
@@ -162,6 +167,7 @@ Payload:
   "credentials": {
     "work": {
       "credential": "<opaque native credential>",
+      "revision": "7f4c2a9e6b1d4f0a8c3e5d7b9a1f2c4e",
       "saved_at": "2026-12-02T12:00:00Z"
     }
   }
@@ -179,9 +185,14 @@ Payload:
 
 Write order for mutations:
 
-- `save`: encrypted store first, then metadata.
+- `save`: encrypted store first, then metadata. The same new `revision` is
+  written to both; metadata is the change token the plugin compares.
 - `remove`: metadata first, then encrypted store.
 - `use` / `rename`: metadata only.
+
+If a process dies between the two writes, the next successful mutation repairs
+the orphan; readers use metadata as the active account and fail closed if the
+encrypted entry for that ID is missing.
 
 An orphaned credential or metadata entry is harmless but should be cleaned up by
 the next successful mutation.
@@ -196,7 +207,8 @@ the next successful mutation.
   trimming, with no Unicode control characters. Cyrillic is explicitly
   supported.
 - IDs are unique. Display names do not have to be unique.
-- Default display name when `--name` is omitted: the ID itself.
+- Default display name for a new profile when `--name` is omitted: the ID
+  itself. `--replace` preserves the existing name when `--name` is omitted.
 
 ### CLI
 
@@ -205,7 +217,7 @@ interpreter is the one configured in `helperCommand`.
 
 ```text
 <python> -m mvibe_auth profile list
-<python> -m mvibe_auth profile save <id> --name "<display>" [--replace]
+<python> -m mvibe_auth profile save <id> [--name "<display>"] [--replace]
 <python> -m mvibe_auth profile use <id>
 <python> -m mvibe_auth profile use --native
 <python> -m mvibe_auth profile rename <id> --name "<display>"
@@ -215,7 +227,10 @@ interpreter is the one configured in `helperCommand`.
 Behavior:
 
 - `save` reads the current native keyring credential, validates its shape, and
-  stores it. If the ID already exists, require `--replace`. It does not switch.
+  stores it. `--name` is optional. A new profile without `--name` uses its ID
+  as the display name. `--replace` without `--name` preserves the existing
+  display name, so the recovery command never discards a Cyrillic name. If the
+  ID already exists, `--replace` is required. It does not switch.
 - `use <id>` requires the profile to exist and have a credential; writes
   `active`.
 - `use --native` writes `active: null`; live keyring reads resume.
@@ -255,8 +270,9 @@ logged or included in diagnostics.
 `status()` reports `signed_in` based on the effective credential source.
 `start_login` remains unsupported in existing-vibe mode.
 
-Expose a small read-only property with the active profile ID and name for the
-bridge error path. A missing active profile gets a profile-specific message:
+Expose a small read-only property with the active profile ID, name and revision
+for the bridge error path and `profile.status`. A missing active profile gets a
+profile-specific message:
 
 ```text
 Active Vibe profile '<id>' has no saved credential; sign in through Vibe and
@@ -275,21 +291,26 @@ Add one optional method; do not change `hello`, `status` or `resolve`:
 ```text
 method: "profile.status"
 params: {}
-result: { "active": string, "name": string }
+result: { "active": string, "name": string, "revision": string }
 ```
 
 - `active` is the profile ID, or `""` for native mode.
 - `name` is the display name, or `""` for native mode.
+- `revision` is the active profile's change token, or `""` for native mode.
 - It reads only metadata, never credentials or the network.
 - Old plugins never call it, so old plugin + new helper remains compatible.
-- New plugin + old helper gets `unknown_method`. When a profile is active, the
-  plugin treats that as a hard incompatibility and refuses to serve requests
-  rather than silently using the native credential.
+- New plugin + old helper gets `unknown_method`. In native mode the plugin keeps
+  working and keeps reading the local metadata. When a profile is active, the
+  plugin sets the fatal disagreement guard and refuses to serve requests rather
+  than silently using the native credential.
 
 Update the canonical schema, TypeScript protocol types and Python protocol
 models. Keep the wire version at `1`; this is an additive method.
 
 ### OpenCode provider
+
+Profile logic runs only when `authSource` is `existing-vibe`. The experimental
+OIDC mode keeps its current single-store behavior and ignores the profile files.
 
 #### Display name
 
@@ -318,25 +339,49 @@ The provider transform reads a cached `currentName` variable, so a
 4. If no active profile exists, do not start the helper and do not call
    `profile.status`; native mode keeps today's lazy startup.
 
-#### Change detection
+#### Change detection and disagreement guard
+
+The plugin re-reads `profiles.v1.json` on every poll tick; it does not stop
+polling after one `unknown_method`. The file is the local claim about the
+selected account, and `profile.status` is the helper's execution claim. They
+must agree.
 
 Start a profile poll after setup:
 
-- Every 1000 ms, first check `ctx.integration.connection.active(providerID)`.
-  Do not spawn the helper while no connection is active.
-- Call `profile.status` through the existing `StdioBridge`. Skip a tick if the
+- Every 1000 ms, read `profiles.v1.json` first. This is a small local file and
+  never starts the helper.
+- If `ctx.integration.connection.active(providerID)` is empty, update the
+  cached local claim and return. Do not spawn the helper while disconnected.
+- If the local claim has an active profile, or the previous helper claim did,
+  call `profile.status` through the existing `StdioBridge`. Skip a tick if the
   previous poll is still running.
-- If `active` or `name` changed:
-  - update `currentName` (unless `providerName` is set);
-  - call `ctx.provider.reload()` so the new name is published;
-  - call `catalog.refresh()` so models are rediscovered with the new
-    credential.
-- If `profile.status` returns `unknown_method`:
-  - native mode: stop polling and log one diagnostic;
-  - active profile: set a fatal profile guard, clear the catalog and reject
-    provider requests with a fixed "profiles require matching mvibe-auth
-    version" error. Never fall back to the native credential.
-- Other errors: log at most once per failure class and retry on the next tick.
+- Compare `(active, name, revision)` from the file with the helper response:
+  - If the plugin sees an active profile and the helper reports native, or the
+    helper reports a different active ID or revision, set the fatal
+    disagreement guard. This covers an old helper, a data-directory mismatch
+    (`XDG_DATA_HOME` differs between the shell and the app), and a stale or
+    corrupt metadata claim. Never fall back to native credentials.
+  - If the plugin sees native and the helper reports an active profile, set the
+    same guard: the app and helper disagree about which account is selected.
+  - If one side cannot be read but the other can, set the guard. Fail closed.
+- On an agreed change:
+  - name-only change: update `currentName` (unless `providerName` is set) and
+    call `ctx.provider.reload()`. Keep the catalog.
+  - `active` or `revision` change: update `currentName`, clear the published
+    catalog first, call `ctx.provider.reload()`, then call `catalog.refresh()`.
+    Clearing is the account boundary; the previous account's models must not
+    remain selectable under the new name during discovery. Expose this as a
+    catalog method (for example `catalog.invalidate()`) that clears the
+    committed snapshot and reloads the provider before discovery starts.
+- If `profile.status` returns `unknown_method` while the local claim is native,
+  keep polling the file, do not spawn further helper checks, and log one
+  diagnostic. If the local claim later becomes an active profile, attempt
+  `profile.status` again; `unknown_method` then sets the fatal guard. Switching
+  back to native clears the guard on the next tick.
+- If the local claim is native and the helper claim is native, clear the guard.
+  A compatible helper that later appears may also clear it.
+- Other helper errors: log at most once per failure class and retry on the next
+  tick. Do not clear an existing fatal guard on a transport error.
 - Cleanup aborts the poll and waits for an in-flight poll before closing the
   bridge.
 
@@ -344,11 +389,16 @@ Start a profile poll after setup:
 
 `createProviderFetch` gains a small guard callback. When the fatal profile guard
 is set, it throws a `BridgeError("incompatible", ...)` before resolving
-credentials. This is the fail-closed boundary for an old helper or a broken
-profile store.
+credentials. This is the fail-closed boundary for an old helper, a data-directory
+mismatch or a broken profile store.
 
-Update the static 401 hint to cover both sources: sign in through Vibe; if a
-saved profile is active, re-save it with `profile save`.
+The TS bridge intentionally replaces helper error messages with a fixed safe
+message, so the profile-specific helper hint never reaches the plugin. The
+plugin therefore builds the 401 hint from its own active-profile state:
+replace the generic "sign in through Vibe" text with "active Vibe profile
+`<id>` (<name>) was rejected or is missing; sign in through Vibe and run
+`profile save <id> --replace`". The helper message remains useful for direct
+library and CLI consumers.
 
 ### Proxy
 
@@ -362,7 +412,7 @@ Docker container has its own data directory and is explicitly out of scope.
 |---|---|---|---|
 | new | new | works | works |
 | old | new | works | requests use the profile; no name/catalog refresh |
-| new | old | works | setup error: profile support requires matching versions |
+| new | old | works | setup error at startup; runtime switch sets the fatal disagreement guard |
 | old | old | works | profiles cannot be created |
 
 Release as `3.3.0`; keep `HELPER_API_MAJOR = 3`. Update `uv.lock` and the
@@ -389,9 +439,10 @@ provider package version together.
 - Keyring unavailable, key missing, decrypt failure: exit `1`, safe message.
 - Active profile missing at request time: `missing` auth failure with the
   profile-specific hint; no native fallback.
-- Corrupt metadata file: metadata read error; plugin diagnostics; helper fails
-  closed.
-- Old helper with an active profile: setup error in the plugin.
+- Corrupt metadata file: metadata read error; the plugin treats the unknown
+  local claim as a disagreement and fails closed; the helper fails closed too.
+- Old helper with an active profile: setup error at startup, or the fatal
+  disagreement guard if the profile becomes active at runtime.
 
 ### Testing
 
@@ -402,10 +453,12 @@ Python:
 - Store: atomic save/load, file modes, encryption at rest (credential bytes are
   absent from the encrypted file), corrupt/truncated store fails safely,
   concurrent writers serialize, key creation reuse.
-- CLI: list/save/use/rename/remove, `--replace`, `--force`, unknown IDs,
-  UTF-8 output, no credential in output.
+- CLI: list/save/use/rename/remove, `--replace` with and without `--name`,
+  display-name preservation, `--force`, unknown IDs, UTF-8 output, no
+  credential in output.
 - Session: native mode unchanged; active profile credential used; missing
   profile fails closed; revision changes; `status` matches the effective source.
+  A `--replace` with the same credential still changes the revision.
 - Bridge: `profile.status` native and profile results; OIDC mode sentinel;
   protocol/schema fixtures.
 
@@ -415,9 +468,15 @@ TypeScript:
   `LOCALAPPDATA` and `XDG_DATA_HOME`.
 - Startup name: profile name, `providerName` override, native default, invalid
   metadata diagnostic.
-- Poll: detects active/name changes; reloads provider and catalog; skips while
-  disconnected; does not spawn the helper in native mode; stops on
-  `unknown_method`; fail-closed guard rejects requests.
+- Poll: re-reads the file every tick; detects active, name and revision
+  changes; name-only changes keep the catalog; account changes clear it before
+  discovery; skips helper calls while disconnected; does not spawn the helper
+  in native mode; keeps polling after `unknown_method` in native mode;
+  fail-closed guard rejects requests on disagreement.
+- Guard recovery: switching back to native clears the guard; a compatible
+  helper claim matching the file clears it.
+- Replacement: `profile save --replace` changes the revision and triggers a
+  catalog refresh even when the ID and name are unchanged.
 - Cleanup: timer and in-flight poll are stopped.
 - Existing registration and catalog tests remain green.
 
