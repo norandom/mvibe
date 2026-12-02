@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { BridgeError } from "./bridge.js";
 
 /** Non-secret profile metadata. The active profile's ID, display name and
  * revision change token; each is `""` only in the native sentinel exposed by
@@ -91,4 +92,217 @@ export function readProfileState(path: string = profileStatePath()): ProfileRead
   const record = records.get(active);
   if (record === undefined) return { kind: "invalid" };
   return { kind: "profile", claim: { active, name: record.name, revision: record.revision } };
+}
+
+/** Timing seam mirroring `CatalogTimer` so tests use fake timers. */
+export type ProfileTimer = {
+  set(callback: () => void, ms: number): ReturnType<typeof setTimeout>;
+  clear(handle: ReturnType<typeof setTimeout>): void;
+};
+
+/** Wiring for the poller: the local metadata file, the helper `profile.status`
+ * claim it must agree with, and the catalog operations used on transitions. */
+export type ProfileControllerInput = {
+  read?: () => ProfileRead;
+  connected: () => Promise<boolean>;
+  status: () => Promise<ProfileClaim>;
+  reload: () => Promise<void>;
+  invalidateCatalog: () => Promise<void>;
+  refreshCatalog: () => Promise<void>;
+  providerName?: string;
+  initial?: ProfileRead;
+  report?: (message: string) => void;
+  timer?: ProfileTimer;
+  intervalMs?: number;
+};
+
+/** The provider display name used when no profile is active. */
+const DEFAULT_NAME = "Mistral-Vibe";
+/** Fixed diagnostics; never include profile display names or credentials. */
+const INVALID_GUARD = "Vibe profile metadata is invalid; reinstall or reset profiles and restart OpenCode.";
+const DISAGREE_GUARD = "Vibe profile metadata disagrees with the active helper; reconnect or restart OpenCode.";
+const UNSUPPORTED_GUARD = "Vibe profiles require matching mvibe-auth 3.3 or newer; reinstall and restart OpenCode.";
+
+function isUnknownMethod(error: unknown): boolean {
+  return error instanceof BridgeError && error.code === "unknown_method";
+}
+
+/** Reconcile the local metadata file with the helper's live `profile.status`
+ * claim every `intervalMs`, switching the catalog on account changes. The local
+ * file and the helper must agree on the active profile; any disagreement is a
+ * fail-closed guard, never a silent fallback to native. */
+export function createProfileController(input: ProfileControllerInput) {
+  const read = input.read ?? (() => readProfileState());
+  const report = input.report ?? (() => {});
+  const io: ProfileTimer = input.timer ?? {
+    set: (callback, ms) => setTimeout(callback, ms),
+    clear: (handle) => clearTimeout(handle),
+  };
+  const intervalMs = input.intervalMs ?? 1000;
+
+  let currentName: string;
+  let currentProfileId: string;
+  let currentRevision: string;
+  let lastHelper: ProfileClaim | undefined;
+  if (input.initial?.kind === "profile") {
+    currentName = input.initial.claim.name;
+    currentProfileId = input.initial.claim.active;
+    currentRevision = input.initial.claim.revision;
+    lastHelper = input.initial.claim;
+  } else {
+    currentName = DEFAULT_NAME;
+    currentProfileId = "";
+    currentRevision = "";
+    lastHelper = input.initial?.kind === "native" ? NATIVE_CLAIM : undefined;
+  }
+
+  let guardMessage: string | undefined;
+  let unsupported = false;
+  let reportedUnsupported = false;
+  let reportedError = false;
+
+  // A guard transition repairs the published catalog exactly once: setting it
+  // drops the (now suspect) catalog, clearing it re-discovers after recovery.
+  const setGuard = async (message: string): Promise<void> => {
+    if (guardMessage === undefined) await input.invalidateCatalog();
+    guardMessage = message;
+  };
+  const clearGuard = async (): Promise<void> => {
+    if (guardMessage !== undefined) await input.refreshCatalog();
+    guardMessage = undefined;
+  };
+
+  const adopt = (claim: ProfileClaim): void => {
+    currentName = claim.active === "" ? DEFAULT_NAME : claim.name;
+    currentProfileId = claim.active;
+    currentRevision = claim.revision;
+    lastHelper = claim;
+  };
+
+  // An account switch (including native ↔ profile) invalidates then refreshes;
+  // a same-account rename only reloads the display name. Both clear any guard,
+  // but they own the catalog repair so the guard-clear refresh is not repeated.
+  const applySwitch = async (claim: ProfileClaim): Promise<void> => {
+    adopt(claim);
+    guardMessage = undefined;
+    await input.invalidateCatalog();
+    await input.refreshCatalog();
+  };
+  const applyRename = async (claim: ProfileClaim): Promise<void> => {
+    adopt(claim);
+    guardMessage = undefined;
+    await input.reload();
+  };
+
+  async function verify(): Promise<void> {
+    if (input.initial === undefined) return;
+    if (input.initial.kind === "invalid") {
+      await setGuard(INVALID_GUARD);
+      return;
+    }
+    if (input.initial.kind !== "profile") return;
+    let helper: ProfileClaim;
+    try {
+      helper = await input.status();
+    } catch (error) {
+      if (isUnknownMethod(error)) throw new BridgeError("setup", UNSUPPORTED_GUARD);
+      throw error;
+    }
+    if (helper.active !== currentProfileId || helper.revision !== currentRevision) {
+      await setGuard(DISAGREE_GUARD);
+      return;
+    }
+    adopt(helper);
+  }
+
+  async function tick(): Promise<void> {
+    const local = read();
+    if (local.kind === "invalid") {
+      await setGuard(INVALID_GUARD);
+      return;
+    }
+    if (!(await input.connected())) {
+      // Offline: defer reconciliation; the next tick re-reads the file and
+      // reconciles once the connection returns.
+      return;
+    }
+    const localClaim: ProfileClaim = local.kind === "profile" ? local.claim : NATIVE_CLAIM;
+    // Native polling is cheap once the helper and file have agreed on native;
+    // no helper round-trip until the file shows a profile.
+    if (local.kind === "native" && lastHelper !== undefined && lastHelper.active === "") return;
+    if (unsupported && local.kind === "native") {
+      await clearGuard();
+      return;
+    }
+    let helper: ProfileClaim;
+    try {
+      helper = await input.status();
+    } catch (error) {
+      if (isUnknownMethod(error)) {
+        unsupported = true;
+        if (local.kind === "profile") {
+          await setGuard(UNSUPPORTED_GUARD);
+        } else if (!reportedUnsupported) {
+          reportedUnsupported = true;
+          report(UNSUPPORTED_GUARD);
+        }
+        return;
+      }
+      if (!reportedError) {
+        reportedError = true;
+        report("Vibe profile status unavailable; retrying.");
+      }
+      return;
+    }
+    // The local file and the helper must agree on the active profile; the
+    // revision is a change token compared against lastHelper, not a guard.
+    if (localClaim.active !== helper.active) {
+      await setGuard(DISAGREE_GUARD);
+      return;
+    }
+    if (lastHelper === undefined || lastHelper.active !== helper.active || lastHelper.revision !== helper.revision) {
+      await applySwitch(helper);
+      return;
+    }
+    if (lastHelper.name !== helper.name) {
+      await applyRename(helper);
+      return;
+    }
+    await clearGuard();
+  }
+
+  let running = false;
+  let timerHandle: ReturnType<typeof setTimeout> | undefined;
+  let inflight: Promise<void> | undefined;
+
+  function schedule(): void {
+    timerHandle = io.set(() => {
+      inflight = tick().finally(() => { if (running) schedule(); });
+    }, intervalMs);
+  }
+
+  function start(): void {
+    if (running) return;
+    running = true;
+    schedule();
+  }
+
+  async function stop(): Promise<void> {
+    running = false;
+    if (timerHandle !== undefined) {
+      io.clear(timerHandle);
+      timerHandle = undefined;
+    }
+    if (inflight !== undefined) await inflight;
+  }
+
+  return {
+    name: (): string => input.providerName ?? currentName,
+    guard: (): string | undefined => guardMessage,
+    hint: (): string | undefined => currentProfileId === "" ? undefined : `Active Vibe profile "${currentProfileId}"; update it with "profile save ${currentProfileId} --replace".`,
+    verify,
+    start,
+    stop,
+    tick,
+  };
 }

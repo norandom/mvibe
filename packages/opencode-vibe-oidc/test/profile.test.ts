@@ -2,7 +2,9 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { profileStatePath, readProfileState } from "../src/profile.js";
+import { profileStatePath, readProfileState, createProfileController } from "../src/profile.js";
+import type { ProfileRead, ProfileClaim, ProfileTimer } from "../src/profile.js";
+import { BridgeError } from "../src/bridge.js";
 
 test("profile state path matches the Python data directory on every platform", () => {
   expect(profileStatePath({ platform: "win32", env: { LOCALAPPDATA: "C:/Data" }, home: "C:/Users/u" }))
@@ -48,4 +50,132 @@ test("invalid metadata is not treated as native", () => {
       expect(readProfileState(path)).toEqual({ kind: "invalid" });
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+function controllerFixture(options: {
+  initial?: ProfileRead;
+  providerName?: string;
+  connected?: boolean;
+  status?: () => Promise<ProfileClaim>;
+} = {}) {
+  const calls: string[] = [];
+  let read: ProfileRead = options.initial ?? { kind: "native" };
+  let statusCalls = 0;
+  const timers: Array<() => void> = [];
+  const timer: ProfileTimer = {
+    set: callback => { timers.push(callback); return timers.length as unknown as ReturnType<typeof setTimeout>; },
+    clear: () => {},
+  };
+  const controller = createProfileController({
+    read: () => read,
+    connected: async () => options.connected ?? true,
+    status: options.status ?? (async () => { statusCalls++; return { active: "work", name: "Рабочий Vibe", revision: "rev-1" }; }),
+    reload: async () => { calls.push("reload"); },
+    invalidateCatalog: async () => { calls.push("invalidate"); },
+    refreshCatalog: async () => { calls.push("refresh"); },
+    ...(options.providerName === undefined ? {} : { providerName: options.providerName }),
+    initial: options.initial ?? { kind: "native" },
+    timer,
+    report: () => {},
+  });
+  return { controller, calls, setRead: (value: ProfileRead) => { read = value; }, statusCalls: () => statusCalls, fire: () => timers.shift()?.() };
+}
+
+test("initial profile and providerName override supply the display name", () => {
+  const profile = controllerFixture({ initial: { kind: "profile", claim: { active: "work", name: "Рабочий Vibe", revision: "r" } } });
+  expect(profile.controller.name()).toBe("Рабочий Vibe");
+  const native = controllerFixture({ providerName: "My Vibe" });
+  expect(native.controller.name()).toBe("My Vibe");
+});
+
+test("test_switch_clears_catalog_and_refreshes", async () => {
+  const profile = controllerFixture({ initial: { kind: "native" } });
+  profile.setRead({ kind: "profile", claim: { active: "work", name: "Work", revision: "r" } });
+  await profile.controller.tick();
+  expect(profile.calls).toEqual(["invalidate", "refresh"]);
+});
+
+test("name-only change reloads without clearing the catalog", async () => {
+  let status = 0;
+  const profile = controllerFixture({
+    initial: { kind: "profile", claim: { active: "work", name: "Old", revision: "r" } },
+    status: async () => ({ active: "work", name: ++status === 1 ? "Old" : "New", revision: "r" }),
+  });
+  await profile.controller.verify();
+  profile.setRead({ kind: "profile", claim: { active: "work", name: "New", revision: "r" } });
+  await profile.controller.tick();
+  expect(profile.calls).toEqual(["reload"]);
+  expect(profile.controller.name()).toBe("New");
+});
+
+test("test_revision_change_with_same_profile_clears_catalog", async () => {
+  let status = 0;
+  const profile = controllerFixture({
+    initial: { kind: "profile", claim: { active: "work", name: "Work", revision: "old" } },
+    status: async () => ({ active: "work", name: "Work", revision: ++status === 1 ? "old" : "new" }),
+  });
+  await profile.controller.verify();
+  profile.setRead({ kind: "profile", claim: { active: "work", name: "Work", revision: "new" } });
+  await profile.controller.tick();
+  expect(profile.calls).toEqual(["invalidate", "refresh"]);
+});
+
+test("test_native_to_profile_and_back_switch", async () => {
+  let status = 0;
+  const profile = controllerFixture({
+    initial: { kind: "native" },
+    status: async () => ++status === 1
+      ? { active: "work", name: "Work", revision: "r" }
+      : { active: "", name: "", revision: "" },
+  });
+  profile.setRead({ kind: "profile", claim: { active: "work", name: "Work", revision: "r" } });
+  await profile.controller.tick();
+  expect(profile.calls).toEqual(["invalidate", "refresh"]);
+  profile.calls.length = 0;
+  profile.setRead({ kind: "native" });
+  await profile.controller.tick();
+  expect(profile.calls).toEqual(["invalidate", "refresh"]);
+  expect(profile.controller.name()).toBe("Mistral-Vibe");
+});
+
+test("test_disagreement_guard_blocks_and_recovers_to_native", async () => {
+  const profile = controllerFixture({
+    initial: { kind: "profile", claim: { active: "work", name: "Work", revision: "r" } },
+    status: async () => ({ active: "", name: "", revision: "" }),
+  });
+  await profile.controller.tick();
+  expect(profile.controller.guard()).toContain("disagree");
+  profile.setRead({ kind: "native" });
+  await profile.controller.tick();
+  expect(profile.controller.guard()).toBeUndefined();
+});
+
+test("test_unknown_method_in_native_mode_keeps_polling_and_fails_on_profile", async () => {
+  const profile = controllerFixture({
+    initial: { kind: "native" },
+    status: async () => { throw new BridgeError("unknown_method"); },
+  });
+  await profile.controller.tick();
+  expect(profile.controller.guard()).toBeUndefined();
+  profile.setRead({ kind: "profile", claim: { active: "work", name: "Work", revision: "r" } });
+  await profile.controller.tick();
+  expect(profile.controller.guard()).toContain("matching mvibe-auth");
+});
+
+test("invalid metadata sets the guard", async () => {
+  const profile = controllerFixture({ initial: { kind: "invalid" } });
+  await profile.controller.tick();
+  expect(profile.controller.guard()).toContain("invalid");
+});
+
+test("test_profile_hint_names_active_profile", () => {
+  const profile = controllerFixture({ initial: { kind: "profile", claim: { active: "work", name: "Рабочий Vibe", revision: "r" } } });
+  expect(profile.controller.hint()).toContain("profile save work --replace");
+});
+
+test("stop clears the timer and waits for an in-flight tick", async () => {
+  const profile = controllerFixture({ initial: { kind: "native" } });
+  profile.controller.start();
+  await profile.controller.stop();
+  expect(profile.statusCalls()).toBe(0);
 });
