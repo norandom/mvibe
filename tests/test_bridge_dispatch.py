@@ -10,10 +10,12 @@ import sys
 import pytest
 
 from mvibe_auth import bridge
+from mvibe_auth import existing_vibe, profiles
 from mvibe_auth.api import (
     AuthConfig, AuthError, AuthFailure, AuthSnapshot, LoginCompleted,
     LoginHandle, LoginReusedCurrent,
 )
+from mvibe_auth.existing_vibe import ExistingVibeSession
 from mvibe_auth._bridge_protocol import MAX_FRAME_BYTES, parse_response
 
 
@@ -496,3 +498,31 @@ def test_module_usage_does_not_run_auth():
     assert process.returncode == 2
     assert process.stdout == b''
     assert b'Usage:' in process.stderr
+
+
+@pytest.mark.anyio
+async def test_profile_status_native_and_active():
+    class ProfileSession(Session):
+        def profile_status(self):
+            return {"active": "work", "name": "Рабочий Vibe", "revision": "rev-1"}
+    async with Pipes(ProfileSession()) as p:
+        await p.send("profile.status")
+        assert (await p.receive())["result"] == {"active": "work", "name": "Рабочий Vibe", "revision": "rev-1"}
+    async with Pipes() as p:
+        await p.send("profile.status")
+        assert (await p.receive())["result"] == {"active": "", "name": "", "revision": ""}
+
+
+@pytest.mark.anyio
+async def test_profile_missing_message_names_active_profile(keyring_values, monkeypatch):
+    monkeypatch.setattr(profiles, "capture_native_credential", lambda: "work-secret")
+    profiles.save_profile("work")
+    profiles.use_profile("work")
+    profiles.credentials_path().unlink()
+    monkeypatch.setattr(existing_vibe, "_read_native_credential", lambda: pytest.fail("native fallback"))
+    async with Pipes(ExistingVibeSession()) as p:
+        await p.send("resolve", target_url="https://api.mistral.ai/v1/models")
+        response = await p.receive()
+    assert response["error"]["code"] == "missing"
+    assert "Active Vibe profile 'work'" in response["error"]["message"]
+    assert "profile save 'work' --replace" in response["error"]["message"]

@@ -20,6 +20,9 @@
     {"name": "shutdown request", "kind": "request", "method": "shutdown", "value": {"version": 1, "id": "synthetic-id", "method": "shutdown", "params": {}}},
     {"name": "shutdown result 0", "kind": "response", "method": "shutdown", "value": {"version": 1, "id": "synthetic-id", "ok": true, "result": {"closed": true}}},
     {"name": "shutdown result 1", "kind": "response", "method": "shutdown", "value": {"version": 1, "id": "synthetic-id", "ok": true, "result": {"closed": false}}},
+    {"name": "profile.status request", "kind": "request", "method": "profile.status", "value": {"version": 1, "id": "synthetic-id", "method": "profile.status", "params": {}}},
+    {"name": "profile.status native", "kind": "response", "method": "profile.status", "value": {"version": 1, "id": "synthetic-id", "ok": true, "result": {"active": "", "name": "", "revision": ""}}},
+    {"name": "profile.status active", "kind": "response", "method": "profile.status", "value": {"version": 1, "id": "synthetic-id", "ok": true, "result": {"active": "work", "name": "Рабочий Vibe", "revision": "synthetic-revision"}}},
     {"name": "store absent", "kind": "response", "method": "resolve", "value": {"version": 1, "id": "synthetic-id", "ok": false, "error": {"code": "missing", "message": "Safe synthetic failure", "retryable": false}}},
     {"name": "error invalid", "kind": "response", "method": "resolve", "value": {"version": 1, "id": "synthetic-id", "ok": false, "error": {"code": "invalid", "message": "Safe synthetic failure", "retryable": false}}},
     {"name": "error rejected", "kind": "response", "method": "resolve", "value": {"version": 1, "id": "synthetic-id", "ok": false, "error": {"code": "rejected", "message": "Safe synthetic failure", "retryable": false}}},
@@ -37,6 +40,8 @@
   ],
   "invalid": [
     {"name": "hello request extra refresh_token", "kind": "request", "method": "hello", "value": {"version": 1, "id": "synthetic-id", "method": "hello", "params": {}, "refresh_token": "synthetic-secret"}},
+    {"name": "profile.status request extra refresh_token", "kind": "request", "method": "profile.status", "value": {"version": 1, "id": "synthetic-id", "method": "profile.status", "params": {}, "refresh_token": "synthetic-secret"}},
+    {"name": "profile.status result extra access_token", "kind": "response", "method": "profile.status", "value": {"version": 1, "id": "synthetic-id", "ok": true, "result": {"active": "work", "name": "Рабочий Vibe", "revision": "synthetic-revision"}, "access_token": "synthetic-secret"}},
     {"name": "hello request extra access_token", "kind": "request", "method": "hello", "value": {"version": 1, "id": "synthetic-id", "method": "hello", "params": {}, "access_token": "synthetic-secret"}},
     {"name": "hello request extra id_token", "kind": "request", "method": "hello", "value": {"version": 1, "id": "synthetic-id", "method": "hello", "params": {}, "id_token": "synthetic-secret"}},
     {"name": "hello request extra traceback", "kind": "request", "method": "hello", "value": {"version": 1, "id": "synthetic-id", "method": "hello", "params": {}, "traceback": "synthetic-secret"}},
