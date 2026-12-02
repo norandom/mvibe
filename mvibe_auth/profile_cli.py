@@ -36,7 +36,7 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("list", help="List profiles; '*' marks the active one.")
 
     use = subparsers.add_parser("use", help="Switch the active profile.")
-    use_target = use.add_mutually_exclusive_group()
+    use_target = use.add_mutually_exclusive_group(required=True)
     use_target.add_argument("id", nargs="?", help="Profile ID to activate.")
     use_target.add_argument("--native", action="store_true", help="Use the native Vibe credential.")
 
@@ -55,6 +55,35 @@ def _exit_code(error: ProfileError) -> int:
     return 2 if error.code == "invalid" else 1
 
 
+def _available_ids() -> str:
+    try:
+        ids = sorted(profiles.read_state().profiles)
+    except ProfileError:
+        return ""
+    return f" (available: {', '.join(ids)})" if ids else " (no profiles saved)"
+
+
+_FIXED_MESSAGES = {
+    "missing": "profile has no saved credential; sign in through Vibe and run profile save <id> --replace.",
+    "transient": "profile storage is unavailable; check the keyring and data directory, then retry.",
+    "invalid": "invalid profile command; check the ID or display name and retry.",
+}
+
+
+def _error_message(args: argparse.Namespace | None, error: ProfileError) -> str:
+    command = getattr(args, "command", None)
+    profile_id = getattr(args, "id", None)
+    if error.code == "invalid" and command == "remove":
+        return f"profile '{profile_id}' is active or unknown; pass --force to switch to native and remove it{_available_ids()}."
+    if error.code == "invalid" and command in {"use", "rename"} and profile_id is not None:
+        return f"unknown profile '{profile_id}'{_available_ids()}."
+    if error.code == "invalid" and command == "save" and getattr(args, "replace", False) is False:
+        return f"profile '{profile_id}' already exists; pass --replace to overwrite it."
+    if error.code == "missing" and command == "use":
+        return f"profile '{profile_id}' has no saved credential; run profile save {profile_id} --replace."
+    return _FIXED_MESSAGES[error.code]
+
+
 def _list() -> None:
     state = profiles.read_state()
     if state.active is None:
@@ -62,7 +91,7 @@ def _list() -> None:
     for pid in sorted(state.profiles):
         record = state.profiles[pid]
         marker = "*" if pid == state.active else " "
-        print(f"{marker} {pid}  {record.name}")
+        print(f"{marker} {pid}  {record.name}  ({record.saved_at})")
 
 
 def _dispatch(args: argparse.Namespace) -> int:
@@ -90,7 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return _dispatch(args)
     except ProfileError as error:
-        sys.stderr.write(f"profile: {error.code}\n")
+        sys.stderr.write(f"profile: {_error_message(args, error)}\n")
         return _exit_code(error)
 
 

@@ -158,9 +158,9 @@ test("profile hint is used for authentication diagnostics", async () => {
   } finally { error.mockRestore(); }
 });
 
-test("missing profile credential uses the profile hint", async () => {
-  const f = fixture({ profileHint: () => "Active Vibe profile 'work' is missing; run profile save work --replace." });
-  f.snapshot(async () => { throw new BridgeError("missing"); });
+test.each(["missing", "rejected"])("test_%s_profile_credential_uses_the_profile_hint", async code => {
+  const f = fixture({ profileHint: () => "Active Vibe profile 'work' is missing or rejected; run profile save work --replace." });
+  f.snapshot(async () => { throw new BridgeError(code); });
   await expect(f.fetch(url)).rejects.toThrow("profile save work --replace");
 });
 
