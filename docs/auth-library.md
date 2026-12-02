@@ -19,6 +19,31 @@ inference URL, and always await `close` when finished. Apply the snapshot header
 only to its validated target and never log them. Unlike the experimental session
 below, this session delegates browser sign-in and renewal to normal Vibe.
 
+### Vibe account profiles
+
+`ExistingVibeSession` also reads the active Vibe profile when one is selected.
+Profiles live in the same per-user data directory as the OIDC store, under
+`profiles.v1.json` (non-secret metadata: IDs, display names, revisions and
+timestamps) and `profiles.v1.enc` (Fernet-encrypted credential snapshots, keyed
+by the same OS-keyring short key, service `ai.mistral.vibe.oidc`, entry
+`mvibe-auth:v1:fernet-key`). The metadata file's `active` field holds either a
+profile ID or `null`.
+
+On every read the session checks `profiles.v1.json` first. When `active` is
+`null` or the file is absent, it reads the live native keyring exactly as
+before — this is native mode. When `active` names a profile, the session decrypts
+that profile's credential from `profiles.v1.enc` and uses it; the native keyring
+is not read. A credential is a snapshot taken at `profile save` time and is
+never refreshed by mvibe, so re-save a profile after a Vibe credential change.
+
+If the active profile or its credential is missing, the session raises a
+`missing` auth failure and never falls back to the native credential. Native
+fallback happens only when no profile is active. A present but invalid metadata
+file is an error, not a reason to use native mode. `status()` reports
+`signed_in` from the effective credential source, and a read-only
+`profile_status()` exposes the active profile's ID, name and revision for the
+bridge's `profile.status` method.
+
 ## Experimental OIDC session reference
 
 `mvibe_auth` exposes `AuthConfig`, `AuthSession`, immutable `AuthSnapshot` and

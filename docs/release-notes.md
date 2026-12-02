@@ -1,4 +1,4 @@
-# mvibe 3.2.0 — Linux compatibility and OpenCode 2.3.0
+# mvibe 3.3.0 — Vibe account profiles
 
 For students, researchers and educators only. This is untested, experimental
 software, not production software. Original mvibe contributions use the Beerware
@@ -11,7 +11,7 @@ API-key entry. Experimental direct ID-token OIDC remains a separate opt-in route
 it counted as API usage on the tested account. The existing-login route consumed
 the expected Vibe allowance in user-confirmed OpenCode tests.
 
-Download `mvibe-3.2.0.zip` and `SHA256SUMS`, verify the checksum, then extract to a
+Download `mvibe-3.3.0.zip` and `SHA256SUMS`, verify the checksum, then extract to a
 permanent directory outside a development checkout. Complete normal Vibe browser
 sign-in under the same native OS/user first. With uv, Bun 1.4.4 and OpenCode 2 installed:
 
@@ -31,6 +31,34 @@ The standalone wheel is also available for Python library consumers. The archive
 includes the optional proxy with `/openapi.json`, Swagger `/docs`, and opt-in
 `--log` diagnostics. Plugin diagnostics use `options.diagnostics: true`; the CLI
 also needs `--print-logs` for visible events.
+
+## New in 3.3.0
+
+- **Vibe account profiles.** Save the current native Vibe credential as any
+  number of named profiles and keep exactly one active. `profile save`,
+  `profile use`, `profile list`, `profile rename` and `profile remove` switch
+  accounts without a browser sign-in or an OpenCode restart; the next request
+  uses the newly active profile, and a connected provider updates its display
+  name and model catalog within a second. See
+  [Vibe account profiles](account-profiles.md).
+- **`providerName` option.** Pin the provider display name with the optional
+  `providerName` plugin option; it overrides the active profile's display name,
+  which otherwise wins over the `Mistral-Vibe` default. The provider ID remains
+  `vibe-oidc`.
+- **`profile.status` bridge method.** A new optional method returns the active
+  profile's ID, name and revision from metadata only (never credentials or the
+  network). The provider reads `profiles.v1.json` locally and reconciles it with
+  the helper's claim on every poll tick, failing closed on any disagreement
+  rather than silently using the native credential. Profile mode requires a
+  matching `mvibe-auth` 3.3 or newer helper; native mode stays compatible with
+  older helpers.
+- Profiles are existing-login only and are ignored by the experimental OIDC
+  route. Saved snapshots do not follow Vibe's renewal; re-save a profile after
+  a Vibe credential change.
+- Version metadata moved 3.2.0 → 3.3.0 in `pyproject.toml`,
+  `packages/opencode-vibe-oidc/package.json` and `uv.lock`. The helper API major
+  is unchanged (3); the bridge gains one optional additive method with no
+  protocol or installation-layout changes.
 
 ## New in 3.2.0
 

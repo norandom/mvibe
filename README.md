@@ -113,6 +113,23 @@ This makes a live model request. The historical internal provider ID remains
 `vibe-oidc`; its display name and auth mode are separate. Use an exact model ID
 available to your account, then check the usage counter after the first request.
 
+## Several Vibe accounts
+
+Save the current native Vibe credential as a named profile, keep one active, and
+switch without a browser sign-in or a restart:
+
+```text
+<python> -m mvibe_auth profile save work --name "Рабочий Vibe"
+<python> -m mvibe_auth profile use work
+```
+
+Use the same Python interpreter that `helperCommand` is configured to use.
+`profile use --native` returns to the live native keyring. The switch applies to
+the next request; the provider name and model list update within a second while
+OpenCode is connected. Saved snapshots do not follow Vibe's renewal, so re-save
+a profile after a Vibe credential change. See
+[Vibe account profiles](docs/account-profiles.md).
+
 ## Stay under your rate limit
 
 From 3.1.1 the provider holds and re-sends a request when Mistral answers 429
