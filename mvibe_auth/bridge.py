@@ -116,6 +116,11 @@ async def serve(
                 return dict(protocol=1, api_version=version('mvibe-auth'), audience=auth.config.audience)
             case 'status':
                 return await auth.status()
+            case 'profile.status':
+                profile_status = getattr(auth, 'profile_status', None)
+                if profile_status is None:
+                    return {'active': '', 'name': '', 'revision': ''}
+                return profile_status()
             case 'login.start':
                 handle = await auth.start_login(force=request.params.force)
                 return dict(attempt_id=handle.attempt_id, authorization_url=handle.authorization_url,
@@ -155,7 +160,12 @@ async def serve(
                 # Construction/configuration failures need actionable setup guidance.
                 message = safe.message if session is not None else _SETUP_MESSAGE
                 if isinstance(session, ExistingVibeSession) and safe.code == 'missing':
-                    message = NATIVE_SIGN_IN_MESSAGE
+                    profile_id = session.active_profile_id()
+                    if profile_id is None:
+                        message = NATIVE_SIGN_IN_MESSAGE
+                    else:
+                        message = (f"Active Vibe profile '{profile_id}' has no saved credential; "
+                                   f"sign in through Vibe and run profile save '{profile_id}' --replace.")
                 await failure(request.id, safe.code, message, safe.retryable, suppressible=True)
             except Exception:
                 await failure(request.id, 'transient', _SETUP_MESSAGE if session is None else 'Vibe authentication is temporarily unavailable; retry.', True, suppressible=True)

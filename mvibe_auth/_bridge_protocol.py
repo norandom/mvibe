@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from mvibe_auth.request_metadata import RequestContext
 
 MAX_FRAME_BYTES = 1_048_576
-Method = Literal["hello", "status", "login.start", "login.wait", "login.cancel", "resolve", "shutdown"]
+Method = Literal["hello", "status", "login.start", "login.wait", "login.cancel", "resolve", "shutdown", "profile.status"]
 ErrorCode = Literal["missing", "invalid", "rejected", "transient", "conflict", "cancelled", "unsupported_version", "unknown_method", "invalid_frame", "frame_too_large"]
 
 
@@ -97,6 +97,12 @@ class ShutdownResult(WireModel):
     closed: bool
 
 
+class ProfileStatusResult(WireModel):
+    active: str
+    name: str
+    revision: str
+
+
 class AuthError(WireModel):
     code: ErrorCode
     message: str
@@ -104,7 +110,7 @@ class AuthError(WireModel):
 
 
 Params = Empty | StartParams | AttemptParams | ResolveParams
-Result = HelloResult | StatusResult | StartResult | WaitResult | CancelResult | ResolveResult | ShutdownResult
+Result = HelloResult | StatusResult | StartResult | WaitResult | CancelResult | ResolveResult | ShutdownResult | ProfileStatusResult
 
 
 class Request(WireModel):
@@ -128,8 +134,8 @@ class Failure(WireModel):
     error: AuthError
 
 
-PARAM_MODELS: dict[str, type[WireModel]] = {"hello": Empty, "status": Empty, "login.start": StartParams, "login.wait": AttemptParams, "login.cancel": AttemptParams, "resolve": ResolveParams, "shutdown": Empty}
-RESULT_MODELS: dict[str, type[WireModel]] = {"hello": HelloResult, "status": StatusResult, "login.start": StartResult, "login.wait": WaitResult, "login.cancel": CancelResult, "resolve": ResolveResult, "shutdown": ShutdownResult}
+PARAM_MODELS: dict[str, type[WireModel]] = {"hello": Empty, "status": Empty, "login.start": StartParams, "login.wait": AttemptParams, "login.cancel": AttemptParams, "resolve": ResolveParams, "shutdown": Empty, "profile.status": Empty}
+RESULT_MODELS: dict[str, type[WireModel]] = {"hello": HelloResult, "status": StatusResult, "login.start": StartResult, "login.wait": WaitResult, "login.cancel": CancelResult, "resolve": ResolveResult, "shutdown": ShutdownResult, "profile.status": ProfileStatusResult}
 
 
 def _reject_constant(value: str) -> None:

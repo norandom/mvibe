@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import httpx2
 import pytest
 
-from mvibe_auth import AuthError, AuthSnapshot
+from mvibe_auth import AuthError, AuthSnapshot, profiles
 from mvibe_auth.existing_vibe import ExistingVibeSession
 from mvibe_auth import existing_vibe
 from mvibe_auth.account_plan import AccountPlanResolver
@@ -243,3 +243,39 @@ def test_bridge_vibe_command_selects_factory_only(monkeypatch):
     monkeypatch.setattr('sys.argv', ['mvibe_auth', 'bridge-vibe'])
     assert __main__.main() == 0
     assert called == [dict(session_factory=ExistingVibeSession)]
+
+
+@pytest.mark.anyio
+async def test_active_profile_credential_is_used_without_native_read(keyring_values, monkeypatch):
+    monkeypatch.setattr(profiles, "capture_native_credential", lambda: "profile-secret")
+    profiles.save_profile("work", name="Рабочий Vibe")
+    profiles.use_profile("work")
+    monkeypatch.setattr(existing_vibe, "_read_native_credential", lambda: pytest.fail("native read"))
+    session = ExistingVibeSession()
+    snapshot = await session.resolve("https://api.mistral.ai/v1/models")
+    assert snapshot.headers["Authorization"] == "Bearer profile-secret"
+    assert "profile-secret" not in snapshot.revision
+    await session.close()
+
+
+@pytest.mark.anyio
+async def test_missing_active_credential_fails_closed(keyring_values, monkeypatch):
+    monkeypatch.setattr(profiles, "capture_native_credential", lambda: "work-secret")
+    profiles.save_profile("work")
+    profiles.use_profile("work")
+    profiles.credentials_path().unlink()
+    monkeypatch.setattr(existing_vibe, "_read_native_credential", lambda: pytest.fail("native fallback"))
+    session = ExistingVibeSession()
+    with pytest.raises(AuthError) as error:
+        await session.resolve("https://api.mistral.ai/v1/models")
+    assert error.value.failure.code == "missing"
+    await session.close()
+
+
+def test_profile_status_reports_native_and_active(keyring_values, monkeypatch):
+    session = ExistingVibeSession()
+    assert session.profile_status() == {"active": "", "name": "", "revision": ""}
+    monkeypatch.setattr(profiles, "capture_native_credential", lambda: "secret")
+    record = profiles.save_profile("work", name="Рабочий Vibe")
+    profiles.use_profile("work")
+    assert session.profile_status() == {"active": "work", "name": "Рабочий Vibe", "revision": record.revision}

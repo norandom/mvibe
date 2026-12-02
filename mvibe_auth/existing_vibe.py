@@ -21,6 +21,8 @@ import keyring
 from mvibe_auth._auth_config import AuthConfig
 from mvibe_auth._auth_contracts import AuthError, AuthFailure, AuthSnapshot, LoginHandle
 from mvibe_auth.http import get_adapter_user_agent
+from mvibe_auth import profiles
+from mvibe_auth.profiles import ProfileError
 
 _REVISION_KEY = secrets.token_bytes(32)
 NATIVE_SIGN_IN_MESSAGE = 'Sign in through normal Vibe, then retry existing Vibe authentication.'
@@ -84,6 +86,21 @@ class ExistingVibeSession:
 
     async def _read(self) -> str | None:
         async with self._read_lock:
+            try:
+                credential, record = profiles.active_credential()
+            except ProfileError as error:
+                if error.code == 'missing':
+                    raise AuthError(AuthFailure('missing')) from None
+                if error.code == 'invalid':
+                    raise AuthError(AuthFailure('invalid')) from None
+                raise AuthError(AuthFailure('transient', retryable=True)) from None
+            if record is not None:
+                # An active profile owns its stored credential; the native
+                # keyring is never read for an active profile.
+                if credential is not None and (not isinstance(credential, str) or
+                        len(credential) > 16384 or any(not 33 <= ord(c) <= 126 for c in credential)):
+                    raise AuthError(AuthFailure('invalid'))
+                return credential or None
             worker = asyncio.create_task(asyncio.to_thread(_read_native_credential))
             try:
                 credential = await asyncio.shield(worker)
@@ -101,9 +118,24 @@ class ExistingVibeSession:
 
     async def status(self) -> dict[str, bool]:
         async def read() -> dict[str, bool]:
-            present = await self._read() is not None
+            try:
+                present = await self._read() is not None
+            except AuthError as error:
+                if error.failure.code == 'missing':
+                    present = False
+                else:
+                    raise
             return {'signed_in': present, 'config_match': present}
         return await self._run(read())
+
+    def profile_status(self) -> dict[str, str]:
+        return profiles.profile_status()
+
+    def active_profile_id(self) -> str | None:
+        try:
+            return profiles.read_state().active
+        except ProfileError:
+            return None
 
     async def resolve(self, target_url: str) -> AuthSnapshot:
         async def resolve() -> AuthSnapshot:
