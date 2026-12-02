@@ -4,6 +4,9 @@ import sys
 
 
 def main() -> int:
+    if sys.argv[1:2] == ['profile']:
+        from mvibe_auth.profile_cli import main as profile_main
+        return profile_main(sys.argv[2:])
     if sys.argv[1:] == ['login-vibe']:
         from mvibe_auth.login_cli import main_existing
         return main_existing()
@@ -15,7 +18,7 @@ def main() -> int:
             sys.stderr.write('Vibe OIDC sign-in setup failed; check the installed mvibe-auth runtime.\n')
             return 1
     if sys.argv[1:] not in (['bridge'], ['bridge-vibe']):
-        sys.stderr.write('Usage: <installed Python> -m mvibe_auth bridge|login|bridge-vibe|login-vibe\n')
+        sys.stderr.write('Usage: <installed Python> -m mvibe_auth bridge|login|bridge-vibe|login-vibe|profile\n')
         return 2
     try:
         from mvibe_auth.bridge import stdio
