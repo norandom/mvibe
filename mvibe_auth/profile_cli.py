@@ -70,15 +70,40 @@ _FIXED_MESSAGES = {
 }
 
 
+def _valid_name(value: str) -> bool:
+    try:
+        profiles.validate_display_name(value)
+    except ProfileError:
+        return False
+    return True
+
+
+def _known_profiles() -> dict[str, profiles.ProfileRecord]:
+    try:
+        return dict(profiles.read_state().profiles)
+    except ProfileError:
+        return {}
+
+
 def _error_message(args: argparse.Namespace | None, error: ProfileError) -> str:
+    """Name the likely cause from the arguments and stored state, without ever
+    reading or printing a credential."""
     command = getattr(args, "command", None)
     profile_id = getattr(args, "id", None)
-    if error.code == "invalid" and command == "remove":
-        return f"profile '{profile_id}' is active or unknown; pass --force to switch to native and remove it{_available_ids()}."
-    if error.code == "invalid" and command in {"use", "rename"} and profile_id is not None:
+    known = _known_profiles() if error.code == "invalid" else {}
+    if error.code == "invalid" and command == "remove" and profile_id is not None:
+        if profile_id not in known:
+            return f"unknown profile '{profile_id}'{_available_ids()}."
+        return f"profile '{profile_id}' is active; pass --force to switch to native and remove it."
+    if error.code == "invalid" and command in {"use", "rename"} and profile_id is not None and profile_id not in known:
         return f"unknown profile '{profile_id}'{_available_ids()}."
-    if error.code == "invalid" and command == "save" and getattr(args, "replace", False) is False:
-        return f"profile '{profile_id}' already exists; pass --replace to overwrite it."
+    if error.code == "invalid" and command == "save":
+        name = getattr(args, "name", None)
+        duplicates = getattr(args, "replace", False) is False and profile_id in known
+        if name is None or _valid_name(name):
+            return (f"profile '{profile_id}' already exists; pass --replace to overwrite it."
+                    if duplicates else _FIXED_MESSAGES["invalid"])
+        return _FIXED_MESSAGES["invalid"]
     if error.code == "missing" and command == "use":
         return f"profile '{profile_id}' has no saved credential; run profile save {profile_id} --replace."
     return _FIXED_MESSAGES[error.code]

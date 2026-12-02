@@ -72,6 +72,29 @@ def test_errors_are_actionable_and_list_available_ids(keyring_values, monkeypatc
     assert "--force" in capsys.readouterr().err
 
 
+def test_validation_errors_are_not_reported_as_duplicates(keyring_values, monkeypatch, capsys):
+    monkeypatch.setattr(profiles, "capture_native_credential", lambda: "secret")
+    assert profile_cli.main(["save", "work"]) == 0
+    capsys.readouterr()
+    assert profile_cli.main(["save", "Work"]) == 2
+    error = capsys.readouterr().err
+    assert "--replace" not in error and "invalid" in error
+    assert profile_cli.main(["save", "work", "--name", "  "]) == 2
+    assert "invalid" in capsys.readouterr().err
+    assert profile_cli.main(["save", "work", "--name", "Work", "--replace"]) == 0
+
+
+def test_rename_validation_error_is_not_reported_as_unknown(keyring_values, monkeypatch, capsys):
+    monkeypatch.setattr(profiles, "capture_native_credential", lambda: "secret")
+    assert profile_cli.main(["save", "work"]) == 0
+    capsys.readouterr()
+    assert profile_cli.main(["rename", "work", "--name", "  "]) == 2
+    error = capsys.readouterr().err
+    assert "unknown" not in error and "invalid" in error
+    assert profile_cli.main(["rename", "personal", "--name", "Personal"]) == 2
+    assert "unknown profile 'personal'" in capsys.readouterr().err
+
+
 def test_list_reports_saved_at(keyring_values, monkeypatch, capsys):
     monkeypatch.setattr(profiles, "capture_native_credential", lambda: "secret")
     record = profiles.save_profile("work")
