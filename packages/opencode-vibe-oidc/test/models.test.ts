@@ -104,6 +104,20 @@ function catalogFixture(options: ModelCatalogOptions = {}) {
   return { catalog, messages, requests, connect: (id = "one") => { connection = { type: "credential", id, method: "key", label: "Vibe" }; }, disconnect: () => { connection = undefined; }, signedOut: (value = true) => { signedIn = !value; }, mismatch: () => { configMatch = false; }, failHelper: (value = true) => { broken = value; }, respond: (fn: Input["fetch"]) => { respond = fn; }, status: (fn: () => Promise<{ signed_in: boolean; config_match: boolean }>) => { statusHook = fn; }, reload: (fn: () => Promise<void>) => { reloadHook = fn; }, statusSignals: () => statusSignals, statuses: () => statuses, reloads: () => reloads, activeCalls: () => activeCalls };
 }
 
+test("invalidate clears published models and reloads before the next refresh", async () => {
+  const f = catalogFixture();
+  f.connect();
+  await f.catalog.refresh();
+  expect(f.catalog.snapshot.models).toHaveLength(1);
+  const reloads = f.reloads();
+  await f.catalog.invalidate();
+  expect(f.catalog.snapshot.models).toEqual([]);
+  expect(f.reloads()).toBe(reloads + 1);
+  await f.catalog.refresh();
+  expect(f.catalog.snapshot.models).toHaveLength(1);
+  f.catalog.close();
+});
+
 async function flushUntil(predicate: () => boolean, label: string, attempts = 1_000): Promise<void> {
   for (let i = 0; i < attempts && !predicate(); i++) await Promise.resolve();
   expect(predicate(), label).toBe(true);

@@ -9,7 +9,7 @@ import { parseRateLimitOptions, UpstreamGate, type GateDeps } from "../src/rate-
 const audience = "https://inference.example.test";
 const url = audience + "/v1/chat/completions?q=&q=two";
 type Gate = Pick<UpstreamGate, "run">;
-function fixture({ gate, diagnostics = false, now }: { gate?: Gate; diagnostics?: boolean; now?: () => number } = {}) {
+function fixture({ gate, diagnostics = false, now, profileGuard, profileHint }: { gate?: Gate; diagnostics?: boolean; now?: () => number; profileGuard?: () => string | undefined; profileHint?: () => string | undefined } = {}) {
   const resolved: string[] = [], sent: Request[] = [], times: number[] = [];
   let snapshot: ((target: string, signal?: AbortSignal) => Promise<Results["resolve"]>) = async target => ({ target, headers: { Authorization: `Bearer synthetic-${resolved.length}`, "x-external-organization-id": "org", "x-external-workspace-id": "space", "x-evil": "exclude" }, expires_at: Date.now() / 1000 + 300, revision: String(resolved.length), metadata: { call_source: "vibe_code" } });
   const bridge = { request: async (method: string, params: { target_url: string }, signal?: AbortSignal) => { expect(method).toBe("resolve"); resolved.push(params.target_url); return snapshot(params.target_url, signal); } } as Pick<StdioBridge, "request">;
@@ -22,7 +22,7 @@ function fixture({ gate, diagnostics = false, now }: { gate?: Gate; diagnostics?
     // A gated send suspends a macrotask turn, like an upstream round trip.
     if (gate !== undefined) await tick();
     return answers.shift()?.() ?? response;
-  }, { ...(gate === undefined ? {} : { gate }), ...(diagnostics ? { diagnostics } : {}) });
+  }, { ...(gate === undefined ? {} : { gate }), ...(diagnostics ? { diagnostics } : {}), ...(profileGuard ? { profileGuard } : {}), ...(profileHint ? { profileHint } : {}) });
   return { fetch, resolved, sent, times, snapshot: (value: typeof snapshot) => { snapshot = value; }, response: (value: Response) => { response = value; }, script: (...steps: (() => Response)[]) => { answers.push(...steps); } };
 }
 test("per-fetch rotation replaces caller credentials and preserves tool payload, method, query and response", async () => {
@@ -139,6 +139,29 @@ test("canonical URL and audience prefix are checked before resolving", async () 
  expect(f.resolved).toEqual([audience + "/v1/models?blank=&again=x&again=y"]);
  expect(providerBaseURL("http://127.0.0.1:1234/base/")).toBe("http://127.0.0.1:1234/base/v1");
  for (const invalid of ["http://remote.test", "https://user@remote.test", "https://remote.test/?key=x", "not-a-url"]) expect(() => providerBaseURL(invalid)).toThrow(BridgeError);
+});
+
+test("profile guard rejects before resolving or sending", async () => {
+  const f = fixture({ profileGuard: () => "Active Vibe profile 'work' requires a matching mvibe-auth runtime." });
+  await expect(f.fetch(url)).rejects.toThrow("Active Vibe profile 'work'");
+  expect(f.resolved).toHaveLength(0);
+  expect(f.sent).toHaveLength(0);
+});
+
+test("profile hint is used for authentication diagnostics", async () => {
+  const error = spyOn(console, "error").mockImplementation(() => {});
+  const f = fixture({ diagnostics: true, profileHint: () => "Active Vibe profile 'work' was rejected; run profile save work --replace." });
+  try {
+    await f.fetch(url);
+    const line = JSON.parse(error.mock.calls[0]![0] as string);
+    expect(line.hint).toContain("profile save work --replace");
+  } finally { error.mockRestore(); }
+});
+
+test("missing profile credential uses the profile hint", async () => {
+  const f = fixture({ profileHint: () => "Active Vibe profile 'work' is missing; run profile save work --replace." });
+  f.snapshot(async () => { throw new BridgeError("missing"); });
+  await expect(f.fetch(url)).rejects.toThrow("profile save work --replace");
 });
 
 // --- re-sendable attempts and gate wiring (tasks 4.1, 4.2) -----------------------
