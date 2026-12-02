@@ -211,6 +211,32 @@
       ],
       "additionalProperties": false
     },
+    "profile.status.params": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "profile.status.result": {
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "active",
+        "name",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
     "error": {
       "type": "object",
       "properties": {
@@ -433,6 +459,33 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "method": {
+              "const": "profile.status",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/profile.status.params"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -617,6 +670,33 @@
             },
             "result": {
               "$ref": "#/$defs/shutdown.result"
+            }
+          },
+          "required": [
+            "version",
+            "id",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1,
+              "type": "integer"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "ok": {
+              "const": true,
+              "type": "boolean"
+            },
+            "result": {
+              "$ref": "#/$defs/profile.status.result"
             }
           },
           "required": [

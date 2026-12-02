@@ -2,7 +2,7 @@
 import canonicalSchema from "./protocol.schema.json" with { type: "json" };
 
 export const MAX_FRAME_BYTES = 1_048_576;
-export type Method = "hello" | "status" | "login.start" | "login.wait" | "login.cancel" | "resolve" | "shutdown";
+export type Method = "hello" | "status" | "login.start" | "login.wait" | "login.cancel" | "resolve" | "shutdown" | "profile.status";
 export type ErrorCode = "missing" | "invalid" | "rejected" | "transient" | "conflict" | "cancelled" | "unsupported_version" | "unknown_method" | "invalid_frame" | "frame_too_large";
 export type AuthError = { code: ErrorCode; message: string; retryable: boolean };
 export type RequestContext = { session_id?: string; message_id?: string; parent_session_id?: string; client_name?: string; client_version?: string; agent_entrypoint?: "cli" | "acp" | "desktop" | "programmatic" | "unknown"; agent_version?: string; purpose?: "agent" | "compaction" | "classify" | "title" | "generate"; iteration?: number };
@@ -14,6 +14,7 @@ export type Params = {
   "login.cancel": { attempt_id: string };
   resolve: { target_url: string; request_context?: RequestContext };
   shutdown: Record<string, never>;
+  "profile.status": Record<string, never>;
 };
 export type Results = {
   hello: { protocol: 1; api_version: string; audience: string };
@@ -23,6 +24,7 @@ export type Results = {
   "login.cancel": { cancelled: boolean };
   resolve: { headers: Record<string, string>; expires_at: number; revision: string; target: string; metadata?: Record<string, string> };
   shutdown: { closed: boolean };
+  "profile.status": { active: string; name: string; revision: string };
 };
 export type Request = { [M in Method]: { version: 1; id: string; method: M; params: Params[M] } }[Method];
 export type Success<M extends Method = Method> = { version: 1; id: string; ok: true; result: Results[M] };
