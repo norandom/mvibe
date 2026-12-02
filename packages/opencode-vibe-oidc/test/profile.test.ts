@@ -90,7 +90,7 @@ test("initial profile and providerName override supply the display name", () => 
 
 test("test_switch_clears_catalog_and_refreshes", async () => {
   const profile = controllerFixture({ initial: { kind: "native" } });
-  profile.setRead({ kind: "profile", claim: { active: "work", name: "Work", revision: "r" } });
+  profile.setRead({ kind: "profile", claim: { active: "work", name: "Work", revision: "rev-1" } });
   await profile.controller.tick();
   expect(profile.calls).toEqual(["invalidate", "refresh"]);
 });
@@ -178,4 +178,42 @@ test("stop clears the timer and waits for an in-flight tick", async () => {
   profile.controller.start();
   await profile.controller.stop();
   expect(profile.statusCalls()).toBe(0);
+});
+
+test("test_revision_disagreement_guard", async () => {
+  const profile = controllerFixture({
+    initial: { kind: "profile", claim: { active: "work", name: "Work", revision: "r" } },
+    status: async () => ({ active: "work", name: "Work", revision: "other" }),
+  });
+  await profile.controller.tick();
+  expect(profile.controller.guard()).toContain("disagree");
+});
+
+test("native recovery clears a guard set while the file was invalid", async () => {
+  const profile = controllerFixture({ initial: { kind: "native" } });
+  profile.setRead({ kind: "invalid" });
+  await profile.controller.tick();
+  expect(profile.controller.guard()).toContain("invalid");
+  profile.calls.length = 0;
+  profile.setRead({ kind: "native" });
+  await profile.controller.tick();
+  expect(profile.controller.guard()).toBeUndefined();
+  expect(profile.calls).toEqual(["refresh"]);
+});
+
+test("rename clears an existing guard and refreshes the catalog", async () => {
+  let status = 0;
+  const profile = controllerFixture({
+    initial: { kind: "profile", claim: { active: "work", name: "Old", revision: "r" } },
+    status: async () => (++status === 1
+      ? { active: "", name: "", revision: "" }
+      : { active: "work", name: "New", revision: "r" }),
+  });
+  await profile.controller.tick();
+  expect(profile.controller.guard()).toContain("disagree");
+  profile.calls.length = 0;
+  await profile.controller.tick();
+  expect(profile.controller.guard()).toBeUndefined();
+  expect(profile.calls).toEqual(["refresh", "reload"]);
+  expect(profile.controller.name()).toBe("New");
 });
