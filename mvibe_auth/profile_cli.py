@@ -122,7 +122,8 @@ def _list() -> None:
 def _dispatch(args: argparse.Namespace) -> int:
     command = args.command
     if command == "save":
-        profiles.save_profile(args.id, name=args.name, replace=args.replace)
+        record = profiles.save_profile(args.id, name=args.name, replace=args.replace)
+        print(f"saved {record.id}  {record.name}")
     elif command == "use":
         profiles.use_profile(None if args.native else args.id)
     elif command == "rename":
