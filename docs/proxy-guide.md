@@ -68,8 +68,11 @@ proxy. The same flag exists on `proxy.py` itself (`python proxy.py --host
 ### Run in Docker
 
 `Dockerfile` + `docker-compose.yml` run only the proxy endpoint. Compose
-publishes `127.0.0.1:${MVIBE_PROXY_PORT:-8765}:8765` (loopback on the host;
-inside the container the proxy binds `0.0.0.0`, which port publishing requires)
+publishes `${MVIBE_PROXY_BIND:-0.0.0.0}:${MVIBE_PROXY_PORT:-8765}:8765`
+(all interfaces on the host by default; set `MVIBE_PROXY_BIND=127.0.0.1` for
+loopback — the proxy has no caller authentication, so anyone who can reach a
+published port can use the Vibe credentials; inside the container the proxy
+always binds `0.0.0.0`, which port publishing requires)
 and mounts the Vibe credentials read-only:
 
 ```bash
@@ -81,11 +84,20 @@ wsl -d Debian bash -c 'cd /mnt/d/Source/mvibe && MVIBE_AUTH_DATA=/mnt/c/Users/ma
 # plain Linux/macOS host:
 docker compose up --build
 # override the credential locations on the Docker host if needed:
-#   MVIBE_AUTH_DATA     dir with credentials.v1.enc  (default ~/.local/share/mvibe-auth; Windows host via WSL: /mnt/c/Users/<you>/AppData/Local/mvibe-auth)
-#   MVIBE_KEYRING_DATA  dir with python_keyring/keyring_pass.cfg
-#                       (default ~/.local/share/python_keyring; Windows host via WSL: /mnt/c/Users/<you>/AppData/Local/Python Keyring)
+#   MVIBE_VIBE_DATA     the Vibe CLI home with oidc_tokens.json (default $HOME/.vibe);
+#                       headless login, mounted live — no snapshot re-export
+#   MVIBE_KEYRING_DATA  dir with python_keyring/keyring_pass.cfg (default ./.container-keyring)
+#                       (desktop native export; Windows host via WSL: /mnt/c/Users/<you>/AppData/Local/Python Keyring)
+#   MVIBE_AUTH_DATA     dir with credentials.v1.enc  (default ./.container-auth; Windows host via WSL: /mnt/c/Users/<you>/AppData/Local/mvibe-auth)
 # explicit OIDC login inside the container (publishes the callback port too):
 docker compose run --rm --service-ports proxy --auth-source oidc --login
+# headless host (no OS keyring; Vibe CLI signed in via OIDC file store):
+#   the $HOME/.vibe live mount is the default — the proxy rereads the CLI's
+#   oidc_tokens.json on every request, so host sign-ins and refreshes apply
+#   without any export (see docs/vibe-authentication.md, "Headless Linux")
+#   (snapshot fallback without a mountable home: scripts/export-container-oidc.py)
+# the container defaults to --auth-source auto: native keyring export when
+# present, else the headless OIDC token file; MVIBE_AUTH_SOURCE overrides.
 ```
 
 Windows Credential Manager is not a file, so export the native Vibe entry once
@@ -212,8 +224,24 @@ passthrough with the same auth flow (default existing-vibe) and diagnostics:
 | Ollama | `GET /api/version`, `GET /api/tags`, `POST /api/chat`, `POST /api/generate`, `POST /api/show`, `POST /api/embed` (streaming = NDJSON `done` frames) |
 | Anthropic | `POST /v1/messages` (SSE events when `stream=true`), `GET /v1/models` returns the Anthropic paginated shape when an `anthropic-version` header is sent |
 
-Unknown `/api/*` paths return an Ollama-shaped 404; adapter error bodies never
-contain upstream payloads. Live smoke (terminal B, proxy running in terminal A):
+`POST /v1/responses` is a third, untranslated surface: the body relays raw to
+the upstream Responses API (verified as served there), byte-exact in both
+directions, for clients that speak the OpenAI Responses format.
+
+Point clients at the right base URL for their dialect — or any spelling,
+now that the proxy also serves `/models`, `/chat/completions`, `/responses`
+and `/embeddings` without the `/v1` prefix (aliases of the same routes, so a
+client configured with or without `/v1` in its base URL both work).
+Anthropic-style clients append `/v1/messages` themselves and want
+`http://<host>:8765` (the alias does not cover the Anthropic dialect); an
+OpenAI-style base `http://<host>:8765/v1` covers everything else.
+
+Unknown paths answer a 404 naming the supported endpoints, for either family:
+`/v1/{anything else}` and the bare `/v1` (its redirect target `/v1/` included)
+return `Unsupported endpoint: use /v1/models, /v1/chat/completions,
+/v1/responses, /v1/embeddings, /v1/messages (Anthropic) or /api/* (Ollama)`;
+unknown `/api/*` paths return the Ollama-shaped equivalent. Adapter error
+bodies never contain upstream payloads. Live smoke (terminal B, proxy running in terminal A):
 
 ```powershell
 curl.exe -s http://127.0.0.1:8765/api/version
@@ -224,6 +252,8 @@ $body = @{ model = 'mistral-large-4'; prompt = 'Reply with exactly OK.' } | Conv
 curl.exe -s http://127.0.0.1:8765/api/generate -H 'Content-Type: application/json' --data-binary $body
 $body = @{ model = 'mistral-large-4'; max_tokens = 16; messages = @(@{ role = 'user'; content = 'Reply with exactly OK.' }) } | ConvertTo-Json -Depth 6
 curl.exe -s -N http://127.0.0.1:8765/v1/messages -H 'Content-Type: application/json' -H 'anthropic-version: 2023-06-01' --data-binary $body
+$body = @{ model = 'mistral-large-4'; input = 'Reply with exactly OK.' } | ConvertTo-Json -Depth 6
+curl.exe -s -N http://127.0.0.1:8765/v1/responses -H 'Content-Type: application/json' --data-binary $body
 ```
 
 Streaming calls return NDJSON (Ollama) or `event:`/`data:` SSE frames
@@ -287,7 +317,8 @@ a model's tool call does not execute the tool. Embeddings do not perform a web s
 OpenCode can execute a separately configured search tool or MCP server and send
 its results back through chat. Proxying a Vibe-specific authenticated search
 service needs a follow-up spec covering the endpoint, permissions, result shape,
-citations, errors and tests. Responses API is also unsupported.
+citations, errors and tests. (`POST /v1/responses` itself is served as a raw
+pass-through; this gap is about the search executor, not that route.)
 
 ## If a check fails
 

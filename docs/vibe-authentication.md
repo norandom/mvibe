@@ -55,9 +55,78 @@ the running proxy reads the replacement on its next request because the director
 is mounted. This is snapshot reuse, not automatic Secret Service synchronization.
 Missing native credentials leave the previous export intact and report an error.
 
-`MVIBE_KEYRING_DATA` is required explicitly so Compose cannot silently create an
-empty directory and appear configured. The optional OIDC mount defaults to
+`MVIBE_KEYRING_DATA` is no longer required: `--auth-source auto` fails fast
+at startup when no credential is readable, so an empty default keyring mount
+cannot silently appear configured. The optional OIDC mount defaults to
 `.container-auth/` and is unused in the default `existing-vibe` mode.
+
+The container runs `--auth-source auto` (`MVIBE_AUTH_SOURCE`): it prefers the
+native keyring export above and falls back to the OIDC store below, so one
+compose file serves both desktop and headless hosts. `existing-vibe` and
+`oidc` remain explicit opt-ins for either mode.
+
+## Headless Linux (no Secret Service)
+
+A headless host has no OS keyring/Secret Service on the session bus, so the
+normal keyring export above finds no `ai.mistral.vibe`/`MISTRAL_API_KEY`
+entry. In that case the Vibe CLI signs in via OIDC and stores its tokens in
+the keyring-less file store `$VIBE_HOME/oidc_tokens.json` (default
+`~/.vibe/oidc_tokens.json`, entry `cli-oidc:v1:tokens`).
+
+The container reads that file **directly and live**: `docker-compose.yml`
+mounts the CLI home read-only (`MVIBE_VIBE_DATA`, default `$HOME/.vibe`) and
+points `MVIBE_OIDC_TOKENS_FILE` at the mounted store. The library rereads it
+on every request, so a host CLI token refresh applies to the next proxy
+request — no snapshot export and nothing to re-run after signing in again.
+The library drops the CLI-only `session_id` field (its `OidcTokens` model
+forbids extras) and never writes to the CLI's store; token renewal stays
+owned by the host CLI. The image runs as uid 1000 and the store is mode 0600,
+so mount it from a uid 1000 host user (rootless Podman: `compose.podman.yml`).
+
+The proxy **never refreshes** that store. OIDC refresh tokens rotate on use,
+and a reader that cannot persist the rotated token (all credential mounts are
+read-only) would consume the CLI's rotation and strand its stored session:
+the CLI's own next refresh would be rejected and demand a browser sign-in
+again. So the proxy serves the token exactly as mounted, and when the access
+or ID token has expired it fails the request with a curated 401 —
+
+```json
+{"error": {"message": "The mounted Vibe token store expired; run Vibe on the
+host that owns it to renew it, then retry."}}
+```
+
+— and `--auth-source auto` prints a startup warning when the store is already
+expired at boot. Renewal is one command on the host: run any `vibe` session
+(the CLI refreshes its store on use), and the next proxy request works again,
+without restarting the container.
+
+```bash
+docker compose up -d --build
+docker compose logs -f proxy   # wait for "Application startup complete"
+```
+
+Startup fails fast, naming the credential docs, when neither the native
+keyring export nor the live token file is readable. The precedence inside
+the OIDC source is: encrypted `credentials.v1.enc` store, then the configured
+live CLI token file, then the legacy keyring slot (`keyring_pass.cfg`).
+
+Without a mountable CLI home (for example a remote Docker host), snapshot
+export remains available as a fallback — re-run it after each Vibe sign-in
+and mount the directory as `MVIBE_KEYRING_DATA`:
+
+```bash
+export MVIBE_KEYRING_DATA="$HOME/.local/share/mvibe-container-keyring"
+uv run --locked --extra docker python scripts/export-container-oidc.py "$MVIBE_KEYRING_DATA"
+```
+
+The snapshot export never prints the token. Same privacy rules as the keyring
+export: directory `0700`, file `0600`, keep it out of version control. All
+credential mounts are read-only, so an in-container token refresh cannot
+persist; renewal happens on the host CLI, which the live mount then serves.
+
+`MVIBE_KEYRING_DATA` defaults to an auto-created empty `./.container-keyring`:
+unset is fine on a headless host (no native credential exists there anyway),
+while desktop users point it at their native keyring export.
 
 ## Browser sign-in has two different outcomes
 

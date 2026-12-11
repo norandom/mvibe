@@ -210,5 +210,6 @@ that version.
 - [Build, tests and compatibility work](docs/development.md)
 
 OpenCode executes its own native and MCP tools. The proxy forwards tool-call
-payloads but adds no search executor or Responses API. See the
+payloads — and relays `POST /v1/responses` raw to the upstream — but adds no
+search executor. See the
 [tested tool scope](docs/tool-compatibility.md).

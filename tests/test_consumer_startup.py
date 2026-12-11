@@ -30,7 +30,9 @@ async def test_public_injected_startup_records_separate_local_evidence(monkeypat
             assert outgoing['messages'] == json.loads(payload)['messages']
             assert outgoing['metadata']['call_source'] == 'vibe_code'
             assert outgoing['metadata']['call_type'] == 'secondary_call'
-            assert (await client.post('/v1/responses')).status_code == 404
+            # POST /v1/responses now passes through (upstream serves it); the
+            # rejected-route evidence uses its wrong-method form instead.
+            assert (await client.get('/v1/responses')).status_code == 404
             assert len(sent) == 1
     assert session.events[-1] == 'close'
     # Report routing is test-only and survives the credential-override fixture reset.

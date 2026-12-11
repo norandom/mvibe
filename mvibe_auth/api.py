@@ -38,9 +38,26 @@ def _failure(error: Exception) -> AuthFailure:
             return AuthFailure('missing')
         if detail == 'OIDC re-login required: credential configuration changed' or detail.startswith('OIDC destination'):
             return AuthFailure('invalid')
+        if detail.startswith('OIDC token store expired:'):
+            return AuthFailure('stale')
         if detail.startswith('OIDC re-login required:') or detail == 'OIDC refresh changed the authenticated identity':
             return AuthFailure('rejected')
     return AuthFailure('transient', retryable=True)
+
+
+def auth_error_message(error: Exception) -> str:
+    """The curated 401 body for an authentication failure.
+
+    Only the ``stale`` code replaces the generic hint: it names the one action
+    that helps (renewing the host CLI's token store) where ``--login`` cannot,
+    for example inside a container whose credential mounts are read-only. All
+    other failures keep the generic hint, as before."""
+    failure = getattr(error, 'failure', None)
+    if getattr(failure, 'code', None) == 'stale':
+        message = getattr(failure, 'message', None)
+        if isinstance(message, str) and message:
+            return message
+    return 'Vibe authentication failed; run proxy.py --login'
 
 
 class AuthSession:
@@ -91,6 +108,14 @@ class AuthSession:
             return {'signed_in': tokens is not None,
                     'config_match': tokens is not None and self._matches_config(tokens)}
         return await self._run(read())
+
+    def stored_credential(self) -> str | None:
+        """The stored-session marker without refresh or discovery; None when signed out."""
+        return self._runtime.stored_credential()
+
+    def stored_token_fresh(self) -> bool | None:
+        """Whether the stored session is usable without a refresh; None when signed out."""
+        return self._runtime.stored_token_fresh()
 
     def _matches_config(self, tokens: OidcTokens) -> bool:
         return (tokens.issuer, tokens.client_id, tokens.audience) == (
@@ -175,4 +200,4 @@ class AuthSession:
 
 __all__ = ['AuthConfig', 'AuthError', 'AuthFailure', 'AuthFailureCode', 'AuthSnapshot',
            'AuthSession', 'AuthStatus', 'LoginCompleted', 'LoginHandle', 'LoginOutcome',
-           'LoginReusedCurrent']
+           'LoginReusedCurrent', 'auth_error_message']

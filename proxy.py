@@ -38,17 +38,18 @@ from mvibe_proxy.observability import ObserveConfig, ObserveConfigError, OpenObs
 from mvibe_proxy.ratelimit import RateLimitConfig, RateLimitConfigError, UpstreamGate
 from mvibe_proxy import stats as _stats
 from mvibe_proxy.stats import ProxyCounters, StatsConfig, StatsConfigError, UsageObserver
-from mvibe_auth.api import AuthConfig, AuthError, AuthFailure, AuthSession
+from mvibe_auth.api import AuthConfig, AuthError, AuthFailure, AuthSession, auth_error_message
 from mvibe_auth.existing_vibe import ExistingVibeSession
 from mvibe_auth.http import VibeAsyncHTTPClient
 import uvicorn
 
 _API_DESCRIPTION = (
-    'Local Vibe proxy supporting models, chat/completions and embeddings. '
+    'Local Vibe proxy supporting models, chat/completions, responses (raw '
+    'pass-through), embeddings, plus Anthropic- and Ollama-compatible dialects. '
     'Raw request payloads are forwarded without local OpenAI body validation. '
     'The agent executes tools and sends correlated tool results in subsequent messages; '
     'the proxy is neither a tool executor nor an MCP server. The direct OpenCode plugin '
-    'bypasses this proxy. Responses and other OpenAI APIs are unsupported. '
+    'bypasses this proxy. Other OpenAI APIs are unsupported. '
     'Caller API keys are not required or used: the proxy reads existing native Vibe credentials by default. '
     'Experimental OIDC authentication requires explicit selection. '
     'Responses include a generated X-Request-ID for local diagnostic correlation.'
@@ -99,6 +100,15 @@ def _operation(kind: str) -> dict:
             'example': 'data: {"choices":[{"delta":{"tool_calls":[]}}]}\n\ndata: [DONE]\n\n'}
         result['responses']['200']['description'] += ' With stream=true, SSE data frames carry incremental content/tool_calls and may end with [DONE]; chunks are forwarded as received.'
     else:
+        if kind == 'responses':
+            # Raw Responses-API pass-through: the upstream serves it natively,
+            # so no local translation applies and the body relays as received.
+            properties = {'model': {'type': 'string'}, 'input': {}}
+            result['requestBody'] = {'description': 'Extensible upstream Responses API payload; no local body validation.',
+                'content': {'application/json': {'schema': {**_OBJECT, 'properties': properties}}}}
+            result['responses']['200']['description'] = ('Upstream Responses API object forwarded '
+                                                         'without replay, or its SSE event stream.')
+            return result
         properties.update({'input': {}, 'encoding_format': {'type': 'string'}, 'dimensions': {'type': 'integer'}})
         result['responses']['200']['content']['application/json']['schema'] = {
             **_OBJECT, 'properties': {'data': {'type': 'array', 'items': {
@@ -117,6 +127,33 @@ def _oidc_auth_factory() -> AuthSession:
     if 'VIBE_CLI_OIDC_ENABLED' not in os.environ:
         config = replace(config, enabled=True)
     return AuthSession(config)
+
+
+def _auto_auth_factory() -> AuthSession | ExistingVibeSession:
+    """Prefer the native keyring credential; else the stored OIDC session.
+
+    Serves the container: the same image runs on a desktop with the exported
+    native credential and on a headless host whose Vibe CLI logged in through
+    the OIDC file store. Fails fast when neither export is readable, so
+    container logs name the fix instead of waiting on a browser login.
+    """
+    from mvibe_auth import existing_vibe
+    if existing_vibe.has_native_credential():
+        return ExistingVibeSession()
+    session = _oidc_auth_factory()
+    if session.stored_credential() is None:
+        raise RuntimeError(
+            'No native Vibe keyring credential and no stored OIDC session. '
+            'Export one into MVIBE_KEYRING_DATA (docs/vibe-authentication.md) '
+            'or sign in through Vibe first.')
+    if session.stored_token_fresh() is False:
+        # The store is only renewed by the host CLI; a reader that cannot
+        # persist a rotated refresh token serves stale requests 401s.
+        print('WARNING: the mounted Vibe token store is already expired; every '
+              'request fails until Vibe runs on the host that owns it and '
+              'renews the store (see docs/vibe-authentication.md).',
+              file=sys.stderr)
+    return session
 
 
 async def login(session: AuthSession | ExistingVibeSession, *, force: bool = False) -> None:
@@ -188,6 +225,14 @@ async def _read_body(request: Request, diagnostic: RequestDiagnostic) -> bytes |
 
 _ECON_HOOK_LOG = logging.getLogger('mvibe-proxy.econ')
 _RATE_LIMIT_LOG = logging.getLogger('mvibe.proxy')
+
+# What a browser or client sees at an unknown path: the supported surface, so
+# the bare base URL answers with a usable hint instead of a bare rejection.
+_UNSUPPORTED_V1_MESSAGE = ('Unsupported endpoint: use /v1/models, /v1/chat/completions, '
+                           '/v1/responses, /v1/embeddings, /v1/messages (Anthropic) '
+                           'or /api/* (Ollama)')
+_UNSUPPORTED_OLLAMA_MESSAGE = ('Unsupported endpoint: use /api/version, /api/tags, /api/chat, '
+                               '/api/generate, /api/show or /api/embed')
 
 
 def _warn_rate_limit_hold(key: str, wait_s: float) -> None:
@@ -523,9 +568,10 @@ def create_app(
         diagnostic = request.scope.get('mvibe.diagnostic') or RequestDiagnostic()
         if (request.method, path) not in {
             ('GET', 'models'), ('POST', 'chat/completions'), ('POST', 'embeddings'),
+            ('POST', 'responses'),
         }:
             diagnostic.failure('unsupported')
-            return JSONResponse({'error': {'message': 'Unsupported endpoint'}}, status_code=404)
+            return JSONResponse({'error': {'message': _UNSUPPORTED_V1_MESSAGE}}, status_code=404)
         # Read the body before the owned response watches receive() for a
         # disconnect; make_acquire's own request.body() is then a cache hit.
         if await _read_body(request, diagnostic) is None:
@@ -574,7 +620,7 @@ def create_app(
                         else isinstance(error, AuthError))
                 if auth:
                     diagnostic.failure('auth')
-                    return JSONResponse({'error': {'message': 'Vibe authentication failed; run proxy.py --login'}}, status_code=401)
+                    return JSONResponse({'error': {'message': auth_error_message(error)}}, status_code=401)
                 # Transport failures, StreamAborted on retirement, a failing receive().
                 diagnostic.failure('connection')
                 return JSONResponse({'error': {'message': 'Upstream connection failed'}}, status_code=502)
@@ -609,7 +655,7 @@ def create_app(
     async def api_catchall(path: str, request: Request) -> Response:
         diagnostic = request.scope.get('mvibe.diagnostic') or RequestDiagnostic()
         diagnostic.failure('unsupported')
-        _, payload = compat.adapter_error('ollama', 404, 'Unsupported endpoint')
+        _, payload = compat.adapter_error('ollama', 404, _UNSUPPORTED_OLLAMA_MESSAGE)
         return JSONResponse(payload, status_code=404)
 
     # Registered before the catch-alls to expose useful operations while retaining
@@ -636,6 +682,32 @@ def create_app(
 
     @app.post('/v1/embeddings', response_model=None, openapi_extra=_operation('embeddings'))
     async def embeddings(request: Request) -> Response:
+        return await proxy('embeddings', request)
+
+    @app.post('/v1/responses', response_model=None, openapi_extra=_operation('responses'))
+    async def responses(request: Request) -> Response:
+        return await proxy('responses', request)
+
+    # Base-URL-agnostic aliases. Clients disagree on whether the configured
+    # base URL already carries /v1: OpenAI-style SDKs want it in the base and
+    # append /chat/completions themselves, while Anthropic-style clients (and
+    # gateways like artex configured without it) append the versioned path to a
+    # bare host. Serving both spellings removes that mismatch class: any base
+    # URL — http://host:8765 or http://host:8765/v1 — reaches the same routes.
+    @app.get('/models', response_model=None, include_in_schema=False)
+    async def models_alias(request: Request) -> Response:
+        return await proxy('models', request)
+
+    @app.post('/chat/completions', response_model=None, include_in_schema=False)
+    async def chat_completions_alias(request: Request) -> Response:
+        return await proxy('chat/completions', request)
+
+    @app.post('/responses', response_model=None, include_in_schema=False)
+    async def responses_alias(request: Request) -> Response:
+        return await proxy('responses', request)
+
+    @app.post('/embeddings', response_model=None, include_in_schema=False)
+    async def embeddings_alias(request: Request) -> Response:
         return await proxy('embeddings', request)
 
     @app.post('/v1/messages', response_model=None, openapi_extra={
@@ -738,7 +810,7 @@ def _is_loopback(host: str) -> bool:
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description='Local OpenAI-compatible proxy using existing Vibe authentication by default')
-    parser.add_argument('--auth-source', choices=['oidc', 'existing-vibe'], default='existing-vibe', help='Read existing native Vibe credentials (default), or explicitly select experimental OIDC')
+    parser.add_argument('--auth-source', choices=['oidc', 'existing-vibe', 'auto'], default='existing-vibe', help='Read existing native Vibe credentials (default), explicitly select experimental OIDC, or auto: native when present, else the stored OIDC session (container default)')
     parser.add_argument('--host', type=_host, default='127.0.0.1', help='Bind address (default: 127.0.0.1 loopback; 0.0.0.0 exposes all interfaces and prints a warning, since the proxy has no caller authentication)')
     parser.add_argument('--port', type=_port, default=8765)
     parser.add_argument('--login', action='store_true', help='Validate existing native Vibe credentials before serving; with --auth-source oidc, sign in again')
@@ -803,6 +875,10 @@ def main(argv: Sequence[str] | None = None) -> None:
               file=sys.stderr)
     if args.auth_source == 'oidc':
         selected_app = create_app(auth_factory=_oidc_auth_factory, force_login=args.login,
+                                  observe_config=observe_config, econ_config=econ_config,
+                                  rate_limit_config=rate_limit_config, stats_config=stats_config)
+    elif args.auth_source == 'auto':
+        selected_app = create_app(auth_factory=_auto_auth_factory, force_login=args.login,
                                   observe_config=observe_config, econ_config=econ_config,
                                   rate_limit_config=rate_limit_config, stats_config=stats_config)
     else:

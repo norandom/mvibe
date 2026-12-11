@@ -95,6 +95,33 @@ async def test_access_only_does_not_refresh_for_stale_id(setup):
 
 
 @pytest.mark.anyio
+async def test_cli_file_store_is_never_refreshed_when_stale(setup, monkeypatch, tmp_path):
+    """The live CLI store belongs to the host CLI: a reader cannot persist a
+    rotated refresh token, so it must fail clearly instead of consuming the
+    CLI's refresh-token rotation and stranding its session."""
+    from mvibe_auth import _oidc_credentials as credentials
+    from tests.test_credentials import write_cli_tokens_file
+    path = tmp_path / 'oidc_tokens.json'
+    write_cli_tokens_file(path, tokens(expires_at=NOW - 1, id_token_expires_at=NOW - 1))
+    monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(path))
+    with pytest.raises(OidcError, match='token store expired'):
+        await setup.service.access_tokens(require_id_token=True)
+    assert setup.calls == []
+    assert setup.slot.writes == 0
+
+
+@pytest.mark.anyio
+async def test_cli_file_store_fresh_tokens_serve_without_refresh(setup, monkeypatch, tmp_path):
+    from mvibe_auth import _oidc_credentials as credentials
+    from tests.test_credentials import write_cli_tokens_file
+    path = tmp_path / 'oidc_tokens.json'
+    write_cli_tokens_file(path, tokens())
+    monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(path))
+    assert await setup.service.access_tokens(require_id_token=True) == tokens()
+    assert setup.calls == []
+
+
+@pytest.mark.anyio
 async def test_invalid_grant_unchanged_rejected_once(setup):
     put(setup, expires_at=NOW)
     setup.effects.append(lambda: OAuthError(error='invalid_grant', description='synthetic-secret'))

@@ -152,6 +152,38 @@ async def test_chat_completions_forwards_reasoning_effort_and_extra_fields(strea
 
 
 @pytest.mark.anyio
+async def test_responses_passthrough_forwards_raw_body():
+    """The Responses API relays raw: the upstream serves it natively."""
+    app, session, sent, _ = harness()
+    body = json.dumps({'model': 'mistral-large-4', 'input': 'hi',
+                       'custom_field': {'kept': True}}).encode()
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://local') as client:
+            response = await client.post('/v1/responses', content=body)
+    assert response.status_code == 200
+    assert str(sent[0].url) == 'https://inference.example/v1/responses'
+    # No local attribution or translation applies: the bytes arrive as sent.
+    assert sent[0].content == body
+    assert response.content == b'{"result":"synthetic"}'
+    assert len(resolves(session)) == 1
+
+
+@pytest.mark.anyio
+async def test_base_url_aliases_serve_the_same_routes_without_v1():
+    """A client whose base URL omits /v1 (artex, Anthropic-style gateways)
+    reaches the same upstream routes as one that includes it."""
+    app, session, sent, _ = harness()
+    body = json.dumps({'model': 'mistral-large-4', 'input': 'hi'}).encode()
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://local') as client:
+            assert (await client.get('/models')).status_code == 200
+            assert (await client.post('/responses', content=body)).status_code == 200
+    assert str(sent[0].url) == 'https://inference.example/v1/models'
+    assert str(sent[1].url) == 'https://inference.example/v1/responses'
+    assert sent[1].content == body
+
+
+@pytest.mark.anyio
 async def test_health_and_rejected_operations_do_not_resolve_or_send():
     app, session, sent, _ = harness()
     async with app.router.lifespan_context(app):
@@ -159,7 +191,7 @@ async def test_health_and_rejected_operations_do_not_resolve_or_send():
             health = await client.get('/health')
             assert health.status_code == 200 and health.json() == {'status': 'ok'}
             for method, path, status in [('GET', 'embeddings', 404), ('POST', 'models', 404),
-                    ('GET', 'responses', 404), ('POST', 'responses', 404), ('DELETE', 'models', 405),
+                    ('GET', 'responses', 404), ('DELETE', 'models', 405),
                     ('PUT', 'chat/completions', 405), ('OPTIONS', 'models', 405), ('HEAD', 'models', 405)]:
                 assert (await client.request(method, '/v1/' + path)).status_code == status
     assert not sent and session.events == ['status', 'close']
@@ -186,6 +218,22 @@ async def test_safe_pre_response_errors(failure):
         assert '--login' in response.text and not sent
     else:
         assert response.json()['error']['message'] == 'Upstream connection failed'
+
+
+@pytest.mark.anyio
+async def test_stale_mounted_store_names_the_host_side_fix():
+    """A read-only container token store expired: the 401 says what helps
+    (renew on the host CLI), not the desktop-only --login hint."""
+    app, session, sent, _ = harness()
+    session.failure = AuthFailure('stale')
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://local') as client:
+            response = await client.get('/v1/models')
+    assert response.status_code == 401
+    assert response.json()['error']['message'] == (
+        'The mounted Vibe token store expired; run Vibe on the host that owns it '
+        'to renew it, then retry.')
+    assert '--login' not in response.text and not sent
 
 
 @pytest.mark.anyio
@@ -397,6 +445,56 @@ def test_explicit_oidc_factory_preserves_enablement_override(monkeypatch, settin
         monkeypatch.setenv('VIBE_CLI_OIDC_ENABLED', setting)
     monkeypatch.setattr(proxy, 'AuthSession', lambda config: config)
     assert proxy._oidc_auth_factory().enabled is enabled
+
+
+def test_auto_prefers_native_credential(monkeypatch):
+    from mvibe_auth import existing_vibe
+    from mvibe_auth.existing_vibe import ExistingVibeSession
+    monkeypatch.setattr(existing_vibe, 'has_native_credential', lambda: True)
+    monkeypatch.setattr(proxy, 'AuthSession', lambda config: pytest.fail('experimental OIDC selected'))
+    assert isinstance(proxy._auto_auth_factory(), ExistingVibeSession)
+
+
+def test_auto_falls_back_to_stored_oidc_session(monkeypatch):
+    from mvibe_auth import existing_vibe
+    monkeypatch.setattr(existing_vibe, 'has_native_credential', lambda: False)
+    sessions = []
+    monkeypatch.setattr(proxy, 'AuthSession', lambda config:
+                        sessions.append(SimpleNamespace(config=config, stored_credential=lambda: 'stored-marker',
+                                                         stored_token_fresh=lambda: True))
+                        or sessions[-1])
+    assert proxy._auto_auth_factory() is sessions[-1]
+    assert len(sessions) == 1
+
+
+def test_auto_warns_when_the_stored_oidc_session_is_already_expired(monkeypatch, capsys):
+    from mvibe_auth import existing_vibe
+    monkeypatch.setattr(existing_vibe, 'has_native_credential', lambda: False)
+    monkeypatch.setattr(proxy, 'AuthSession', lambda config:
+                        SimpleNamespace(config=config, stored_credential=lambda: 'stored-marker',
+                                        stored_token_fresh=lambda: False))
+    assert isinstance(proxy._auto_auth_factory(), SimpleNamespace)
+    assert 'renews the store' in capsys.readouterr().err
+
+
+def test_auto_fails_fast_without_any_credential(monkeypatch):
+    from mvibe_auth import existing_vibe
+    monkeypatch.setattr(existing_vibe, 'has_native_credential', lambda: False)
+    monkeypatch.setattr(proxy, 'AuthSession', lambda config:
+                        SimpleNamespace(config=config, stored_credential=lambda: None))
+    with pytest.raises(RuntimeError) as error:
+        proxy._auto_auth_factory()
+    assert 'docs/vibe-authentication.md' in str(error.value)
+
+
+def test_cli_auto_selects_the_auto_factory(monkeypatch):
+    selected = []
+    served = []
+    monkeypatch.setattr(proxy, 'create_app', lambda **kwargs: selected.append(kwargs) or 'app')
+    monkeypatch.setattr(proxy.uvicorn, 'run', lambda *args, **kwargs: served.append((args, kwargs)))
+    proxy.main(['--auth-source', 'auto'])
+    assert selected[0].get('auth_factory') is proxy._auto_auth_factory
+    assert selected[0]['force_login'] is False
 
 
 @pytest.mark.anyio

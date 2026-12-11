@@ -213,11 +213,12 @@ is ignored for upstream authentication. Supported operations:
 | --- | --- |
 | `GET /v1/models` | Discover actual account model IDs |
 | `POST /v1/chat/completions` | Chat, streaming and tool-call payloads |
+| `POST /v1/responses` | Responses API payloads, relayed raw to the upstream |
 | `POST /v1/embeddings` | Embeddings where entitled |
 | `GET /health` | Local liveness only: `{"status":"ok"}` |
 
-Other GET/POST `/v1/` endpoints return 404; unsupported methods are rejected.
-Responses API is not implemented. **Local caller authentication is absent**;
+Other GET/POST `/v1/` endpoints return a 404 naming the supported routes;
+unsupported methods are rejected. **Local caller authentication is absent**;
 any local process able to reach the loopback port can call it. Health does not
 validate credentials, entitlement, upstream readiness or stream-client recovery.
 Transport cleanup failure retires the client and requires proxy restart; health

@@ -10,7 +10,7 @@ import anyio
 import httpx2
 from starlette.responses import JSONResponse, Response
 
-from mvibe_auth.api import AuthError
+from mvibe_auth.api import AuthError, auth_error_message
 
 if TYPE_CHECKING:
     from mvibe_proxy.diagnostics import RequestDiagnostic
@@ -300,12 +300,12 @@ class _OwnedResponse(Response):
                             self.diagnostic.upstream(upstream.status_code)
                         if self.owner.retired:
                             raise StreamAborted('Upstream unavailable')
-                    except AuthError:
+                    except AuthError as auth_error:
                         # After a disconnect the client left first: a cancellation
                         # that surfaced as an error keeps the outcome `cancelled`.
                         if self.diagnostic is not None and not disconnected:
                             self.diagnostic.failure('auth')
-                        error = JSONResponse({'error': {'message': 'Vibe authentication failed; run proxy.py --login'}}, status_code=401)
+                        error = JSONResponse({'error': {'message': auth_error_message(auth_error)}}, status_code=401)
                     except Exception:
                         if self.diagnostic is not None and not disconnected:
                             self.diagnostic.failure('connection')

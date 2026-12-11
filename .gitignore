@@ -21,5 +21,6 @@ mmhmem-data/*
 # operator-specific compose settings (rates, credential mount paths)
 .env
 
-# Optional container OIDC state (normal existing-vibe mode uses no OIDC store)
+# Optional container credential mounts (auto-created empty when not configured)
 .container-auth/
+.container-keyring/

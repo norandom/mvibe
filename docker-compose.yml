@@ -1,20 +1,27 @@
-# Local Vibe proxy in a container. The port is published on 127.0.0.1 only;
-# the proxy has no caller authentication, so do not publish 0.0.0.0 without
-# understanding that anyone who can reach the port can use the Vibe credentials.
+# Local Vibe proxy in a container. The port is published on all interfaces by
+# default (MVIBE_PROXY_BIND); the proxy has no caller authentication, so anyone
+# who can reach the port can use the Vibe credentials. Set MVIBE_PROXY_BIND=127.0.0.1
+# to restrict publishing to loopback.
 #
-# Credential mounts (read-only), resolved on the Docker host:
-#   MVIBE_AUTH_DATA     encrypted OIDC store directory containing
-#                       credentials.v1.enc
-#                       (optional OIDC only; default ./.container-auth)
-#   MVIBE_KEYRING_DATA  private file-keyring directory, required explicitly.
-#                       Export the normal desktop Vibe login (no second login):
+# Credential mounts (read-only), resolved on the Docker host. The container
+# runs --auth-source auto (MVIBE_AUTH_SOURCE): the native keyring export when
+# present, else the live OIDC token file. See docs/vibe-authentication.md.
+#   MVIBE_VIBE_DATA     the Vibe CLI home (default $HOME/.vibe) containing
+#                       oidc_tokens.json — the headless login. Mounted live and
+#                       read-only: host CLI token refreshes are picked up on
+#                       the next request, no snapshot re-export needed.
+#   MVIBE_KEYRING_DATA  private file-keyring directory with the exported
+#                       native desktop login (default ./.container-keyring,
+#                       created empty when absent):
 #                         export MVIBE_KEYRING_DATA="$HOME/.local/share/mvibe-container-keyring"
 #                         uv run --locked --extra docker python scripts/export-container-auth.py "$MVIBE_KEYRING_DATA"
 #                       Refresh the export after signing in again through Vibe.
-#                       See docs/vibe-authentication.md for rootless Podman.
+#   MVIBE_AUTH_DATA     encrypted OIDC store directory containing
+#                       credentials.v1.enc
+#                       (optional OIDC only; default ./.container-auth)
 #
 # Examples:
-#   docker compose up --build                 # existing-vibe auth (default)
+#   docker compose up --build                 # auto auth (default)
 #   docker compose run --rm --service-ports proxy --auth-source oidc --login
 #   MVIBE_PROXY_PORT=8799 docker compose up    # different host port
 name: mvibe-proxy
@@ -33,13 +40,18 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${MVIBE_PROXY_PORT:-8765}:8765"
+      - "${MVIBE_PROXY_BIND:-0.0.0.0}:${MVIBE_PROXY_PORT:-8765}:8765"
     volumes:
       - "${MVIBE_AUTH_DATA:-./.container-auth}:/data/mvibe-auth:ro"
-      - "${MVIBE_KEYRING_DATA:?Set MVIBE_KEYRING_DATA to the exported container keyring directory}:/data/python_keyring:ro"
-      # On Windows (Podman) ${HOME} is empty: set both explicitly, for example
-      #   MVIBE_AUTH_DATA=C:\Users\mariu\AppData\Local\mvibe-auth
-      #   MVIBE_KEYRING_DATA=C:\Users\mariu\AppData\Local\Python Keyring
+      # Desktop native login (above) or headless CLI token store, both read-only.
+      # On Windows (Podman) ${HOME} is empty: set MVIBE_VIBE_DATA and
+      # MVIBE_KEYRING_DATA explicitly, e.g. MVIBE_VIBE_DATA=C:\Users\mariu\.vibe
+      - "${MVIBE_KEYRING_DATA:-./.container-keyring}:/data/python_keyring:ro"
+      # The headless Vibe CLI renews oidc_tokens.json in place; mounting its
+      # parent directory (not the file) keeps the view live across the CLI's
+      # atomic replaces. The image runs as uid 1000 and the store is 0600, so
+      # the host user must be uid 1000 too (compose.podman.yml handles Podman).
+      - "${MVIBE_VIBE_DATA:-$HOME/.vibe}:/data/vibe:ro"
       # mmhmem state (statistics, caches, audit log) persists next to this
       # file in ./mmhmem-data (bind mount, resolved against the compose file's
       # directory). The checkout ships the directory with a .gitkeep so it is
@@ -53,6 +65,12 @@ services:
       # keyring core has no file backend in a container; the docker extra
       # (keyrings.alt) reads the mounted keyring_pass.cfg instead.
       PYTHON_KEYRING_BACKEND: keyrings.alt.file.PlaintextKeyring
+      # Live read-only view of the headless CLI's token store mounted above;
+      # the library rereads it per request, so host CLI refreshes apply
+      # without re-exporting anything. The proxy never refreshes this store
+      # (a rotated refresh token could not persist back); when it expires,
+      # requests 401 until Vibe runs on the host — see docs/vibe-authentication.md.
+      MVIBE_OIDC_TOKENS_FILE: /data/vibe/oidc_tokens.json
       # mmhmem state lives on the ./mmhmem-data bind mount above; the stdio
       # child inherits these two keys (durable store + hash-only audit log).
       AGENT_MEM_DATA_DIR: /data/mmhmem
@@ -95,10 +113,12 @@ services:
       # WORKER_API_URL: https://your-worker-endpoint
       # WORKER_MODEL: your-provider/your-model
       # WORKER_API_KEY: change-me
-    # Same default auth flow as the tested OpenCode provider: existing-vibe.
-    # When economics is enabled above, append "--econ" for fail-fast startup:
-    # command: ["--host", "0.0.0.0", "--port", "8765", "--econ"]
-    command: ["--host", "0.0.0.0", "--port", "8765"]
+    # Auth source for startup validation (MVIBE_AUTH_SOURCE): auto (default)
+    # prefers the exported native keyring credential and falls back to the
+    # headless CLI's OIDC store export; see docs/vibe-authentication.md.
+    # When economics is enabled below, append "--econ" for fail-fast startup:
+    # command: ["--host", "0.0.0.0", "--port", "8765", "--auth-source", "...", "--econ"]
+    command: ["--host", "0.0.0.0", "--port", "8765", "--auth-source", "${MVIBE_AUTH_SOURCE:-auto}"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=4)"]
       interval: 30s

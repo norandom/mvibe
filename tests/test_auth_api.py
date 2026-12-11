@@ -171,6 +171,22 @@ async def test_failures_are_typed_sanitized_without_key_fallback(session, login,
 
 
 @pytest.mark.anyio
+async def test_stale_store_failure_is_typed_and_names_the_host_side_fix():
+    """An expired read-only CLI token store maps to the curated ``stale``
+    failure; only that code changes the proxy's 401 body."""
+    from mvibe_auth._oidc_config import OidcError
+    failure = api._failure(OidcError('OIDC token store expired: private-detail'))
+    assert failure.code == 'stale' and not failure.retryable
+    assert 'private' not in failure.message
+    assert 'host' in failure.message
+    assert api.auth_error_message(api.AuthError(failure)) == failure.message
+    assert api.auth_error_message(api.AuthError(api.AuthFailure('rejected'))) == \
+        'Vibe authentication failed; run proxy.py --login'
+    assert api.auth_error_message(RuntimeError('unexpected')) == \
+        'Vibe authentication failed; run proxy.py --login'
+
+
+@pytest.mark.anyio
 async def test_login_preparation_failure_is_sanitized(session, login):
     login.service.client.discover.side_effect = RuntimeError('private-discovery-data')
     with pytest.raises(api.AuthError) as exc:

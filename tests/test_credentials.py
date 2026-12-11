@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 from threading import Event
 
 import keyring
@@ -26,6 +28,49 @@ def tokens(**changes):
 
 def tenant(selection=""):
     return OidcTenant(selection=selection, organization_id="synthetic-org", workspace_id="synthetic-workspace")
+
+
+def write_cli_tokens_file(path, value, *, with_session_id=True):
+    """The Vibe CLI's keyring-less file-store shape for ``oidc_tokens.json``."""
+    entry = json.loads(value.model_dump_json())
+    if with_session_id:
+        entry["session_id"] = "synthetic-session"
+    path.write_text(json.dumps({"version": 1, "entries": {
+        credentials._KEYRING_ENTRY: json.dumps(entry)}}), encoding="utf-8")
+
+
+@pytest.mark.anyio
+async def test_cli_tokens_file_loads_live_entry_and_drops_session_id(slot, monkeypatch, tmp_path):
+    path = tmp_path / "oidc_tokens.json"
+    write_cli_tokens_file(path, tokens())
+    monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(path))
+    assert await OidcCredentialStore().reload() == tokens()
+
+
+@pytest.mark.anyio
+async def test_cli_tokens_file_outranks_stale_legacy_slot(slot, monkeypatch, tmp_path):
+    slot.legacy = tokens(subject="stale-export").model_dump_json()
+    path = tmp_path / "oidc_tokens.json"
+    write_cli_tokens_file(path, tokens())
+    monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(path))
+    assert (await OidcCredentialStore().reload()).subject == "synthetic-person"
+
+
+@pytest.mark.anyio
+async def test_cli_tokens_file_unset_keeps_the_legacy_slot(slot, monkeypatch, tmp_path):
+    write_cli_tokens_file(tmp_path / "oidc_tokens.json", tokens(subject="would-be-live"))
+    monkeypatch.delenv(credentials._CLI_TOKENS_FILE_ENV, raising=False)
+    slot.legacy = tokens().model_dump_json()
+    assert (await OidcCredentialStore().reload()).subject == "synthetic-person"
+
+
+@pytest.mark.anyio
+async def test_configured_but_unreadable_cli_tokens_file_is_never_signed_out(slot, monkeypatch, tmp_path):
+    monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(tmp_path / "absent.json"))
+    with pytest.raises(OidcStorageError) as error:
+        await OidcCredentialStore().reload()
+    assert "synthetic-access" not in str(error.value)
+    assert error.value.__cause__ is None
 
 
 @pytest.fixture

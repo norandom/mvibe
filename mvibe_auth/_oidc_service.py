@@ -27,6 +27,7 @@ from mvibe_auth._oidc_credentials import (
     OidcCredentialStore,
     OidcStorageError,
     OidcTokens,
+    loaded_from_cli_tokens_file,
 )
 from mvibe_auth._oidc_platform_credentials import OidcPlatformCredentialProvider
 from mvibe_auth.http import build_ssl_context
@@ -272,6 +273,18 @@ class OidcService:
                     not require_id_token or self._fresh_id(tokens)
                 ):
                     return tokens
+                if loaded_from_cli_tokens_file():
+                    # The live CLI store belongs to the Vibe CLI that renews
+                    # it. This reader cannot persist a rotated refresh token
+                    # (typically a read-only container mount), so refreshing
+                    # here would consume the CLI's refresh-token rotation and
+                    # strand its stored session. Serve the token as-is and
+                    # fail clearly instead; the next host-side Vibe refresh
+                    # renews the mounted store and this reader picks it up.
+                    raise OidcError(
+                        "OIDC token store expired: the read-only Vibe CLI "
+                        "token store is only renewed by running Vibe on the "
+                        "host that owns it")
                 if tokens.refresh_token is None or not tokens.refresh_token.get_secret_value():
                     raise OidcError("OIDC re-login required: no refresh token")
                 if tokens.refresh_token == rejected_refresh:

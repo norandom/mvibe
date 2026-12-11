@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from pathlib import Path
 import sys
@@ -19,11 +20,43 @@ _KEYRING_SERVICE = "ai.mistral.vibe.oidc"
 _KEYRING_ENTRY = "cli-oidc:v1:tokens"
 _ENCRYPTION_KEY_ENTRY = "mvibe-auth:v1:fernet-key"
 _DISABLE_KEYRING_ENV_VAR = "VIBE_TEST_DISABLE_KEYRING"
+# Read-only view of the Vibe CLI's keyring-less token store (oidc_tokens.json).
+# The CLI owns renewal and replaces the file atomically, so a container bind
+# mount of its parent directory stays fresh without snapshot re-exports.
+_CLI_TOKENS_FILE_ENV = "MVIBE_OIDC_TOKENS_FILE"
 # One credential slot is shared by service instances and worker event loops.
 _slot_lock = RLock()
 _UNLOADED = object()
 # Process-wide copy of the slot, so hot paths do not read the keyring each time.
 _cached: OidcTokens | None | object = _UNLOADED
+# Which backend produced the cached copy: 'encrypted', 'cli-file' or 'keyring'.
+# Readers must never refresh a credential they do not own (the live CLI store
+# belongs to the host CLI), so the service guard asks where a load came from.
+_source: str | None = None
+
+
+def _cli_tokens_file_entry() -> str | None:
+    """The CLI's live file-store entry, read-only; None when not configured.
+
+    ``MVIBE_OIDC_TOKENS_FILE`` names the Vibe CLI's keyring-less token store
+    (``oidc_tokens.json``), typically a read-only container mount of the host
+    CLI's directory. The CLI owns renewal and replaces the file atomically, so
+    the library never writes to it. The CLI-only ``session_id`` field is
+    dropped because ``OidcTokens`` forbids extra fields. A configured but
+    unreadable store surfaces as a storage error, never as signed-out.
+    """
+    path = os.environ.get(_CLI_TOKENS_FILE_ENV, "").strip()
+    if not path:
+        return None
+    store = json.loads(Path(path).read_text(encoding="utf-8"))
+    entry = store.get("entries", {}).get(_KEYRING_ENTRY)
+    if not isinstance(entry, str):
+        raise ValueError("unexpected CLI token store entry")
+    tokens = json.loads(entry)
+    if not isinstance(tokens, dict):
+        raise ValueError("unexpected CLI token entry")
+    tokens.pop("session_id", None)
+    return json.dumps(tokens)
 
 
 def credential_path() -> Path:
@@ -242,16 +275,26 @@ class OidcCredentialStore:
             return self._load()
 
     def _read(self) -> OidcTokens | None:
+        global _source
         try:
             try:
                 encrypted = credential_path().read_bytes()
             except FileNotFoundError:
-                raw = keyring.get_password(_KEYRING_SERVICE, _KEYRING_ENTRY)
+                # The configured live CLI store outranks the legacy keyring
+                # slot: the CLI refreshes its own file, while the slot is a
+                # point-in-time export that can go stale.
+                raw = _cli_tokens_file_entry()
+                if raw is None:
+                    raw = keyring.get_password(_KEYRING_SERVICE, _KEYRING_ENTRY)
+                    _source = 'keyring'
+                else:
+                    _source = 'cli-file'
                 return OidcTokens.model_validate_json(raw) if raw is not None else None
             key = keyring.get_password(_KEYRING_SERVICE, _ENCRYPTION_KEY_ENTRY)
             if key is None:
                 raise ValueError("missing encryption key")
             raw = Fernet(key.encode("ascii")).decrypt(encrypted)
+            _source = 'encrypted'
             if raw == b'{"version":1,"signed_out":true}':
                 return None
             return OidcTokens.model_validate_json(raw)
@@ -318,6 +361,18 @@ def clear_oidc_token_cache() -> None:
         _set_cached(_UNLOADED)
 
 
+def loaded_from_cli_tokens_file() -> bool:
+    """Whether the last authoritative read came from the live CLI token file.
+
+    ``True`` means the credential belongs to a Vibe CLI that keeps renewing it:
+    a reader (typically a container with the store mounted read-only) must use
+    it as-is and never refresh it, because it cannot persist the rotated
+    refresh token and would strand the CLI's own session. The answer refers to
+    the most recent ``load``/``reload``/mutation read in this process."""
+    with _slot_lock:
+        return _source == 'cli-file'
+
+
 __all__ = [
     "ABSENT",
     "OidcCredentialStore",
@@ -325,4 +380,5 @@ __all__ = [
     "OidcTenant",
     "OidcTokens",
     "clear_oidc_token_cache",
+    "loaded_from_cli_tokens_file",
 ]

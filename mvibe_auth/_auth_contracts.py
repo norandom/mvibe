@@ -8,7 +8,7 @@ from types import MappingProxyType
 from typing import Literal
 
 
-type AuthFailureCode = Literal['missing', 'invalid', 'rejected', 'transient', 'conflict', 'cancelled']
+type AuthFailureCode = Literal['missing', 'invalid', 'rejected', 'transient', 'conflict', 'cancelled', 'stale']
 _FAILURE_MESSAGES: Mapping[AuthFailureCode, str] = MappingProxyType({
     'missing': 'Sign in to Vibe to continue.',
     'invalid': 'Invalid authentication configuration or credentials.',
@@ -16,6 +16,7 @@ _FAILURE_MESSAGES: Mapping[AuthFailureCode, str] = MappingProxyType({
     'transient': 'Authentication is temporarily unavailable; retry.',
     'conflict': 'Authentication changed concurrently; retry.',
     'cancelled': 'Authentication was cancelled.',
+    'stale': 'The mounted Vibe token store expired; run Vibe on the host that owns it to renew it, then retry.',
 })
 
 

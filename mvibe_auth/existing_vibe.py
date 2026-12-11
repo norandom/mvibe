@@ -39,6 +39,11 @@ def _read_native_credential() -> str | None:
     return keyring.get_password('ai.mistral.vibe', 'MISTRAL_API_KEY')
 
 
+def has_native_credential() -> bool:
+    """Whether the native Vibe login is readable right now; never falls back."""
+    return bool(_read_native_credential())
+
+
 async def _drain(task: asyncio.Task[Any]) -> Any:
     # A native worker cannot be cancelled. Keep ownership until it returns,
     # including when the caller or a second close request is cancelled.

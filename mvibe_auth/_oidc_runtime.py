@@ -75,6 +75,9 @@ class OidcRuntime:
     def stored_credential(self) -> str | None:
         return stored_oidc_credential(self.config)
 
+    def stored_token_fresh(self) -> bool | None:
+        return stored_oidc_token_fresh(self.config)
+
     def stored_cache_key(self) -> str | None:
         return stored_oidc_cache_key(self.config)
 
@@ -99,6 +102,31 @@ def stored_oidc_credential(config: AuthConfig | None = None) -> str | None:
     ):
         return None
     return OIDC_API_KEY
+
+
+def stored_oidc_token_fresh(config: AuthConfig | None = None) -> bool | None:
+    """Whether the stored matching session is still usable without a refresh.
+
+    None when no matching session is stored or storage cannot be read; never
+    refreshes, discovers or starts a login. Lets a container fail fast or warn
+    at startup when its mounted token store has already expired: with a
+    read-only CLI store the proxy can only serve what the host CLI renewed."""
+    try:
+        config = config if config is not None else AuthConfig.from_env()
+        config.require_enabled()
+        tokens = OidcCredentialStore()._load()
+    except (AuthError, OidcError, OidcStorageError):
+        return None
+    if tokens is None or (tokens.issuer, tokens.client_id, tokens.audience) != (
+        config.issuer,
+        config.client_id,
+        config.audience,
+    ):
+        return None
+    return bool(
+        OidcService._fresh(tokens.expires_at)
+        and OidcService._fresh_id(tokens)
+    )
 
 
 def stored_oidc_cache_key(config: AuthConfig | None = None) -> str | None:

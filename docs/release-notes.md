@@ -1,4 +1,4 @@
-# mvibe 3.2.0 — Linux compatibility and OpenCode 2.3.0
+# mvibe 3.3.0 — headless container auth and Responses API relay
 
 For students, researchers and educators only. This is untested, experimental
 software, not production software. Original mvibe contributions use the Beerware
@@ -11,7 +11,7 @@ API-key entry. Experimental direct ID-token OIDC remains a separate opt-in route
 it counted as API usage on the tested account. The existing-login route consumed
 the expected Vibe allowance in user-confirmed OpenCode tests.
 
-Download `mvibe-3.2.0.zip` and `SHA256SUMS`, verify the checksum, then extract to a
+Download `mvibe-3.3.0.zip` and `SHA256SUMS`, verify the checksum, then extract to a
 permanent directory outside a development checkout. Complete normal Vibe browser
 sign-in under the same native OS/user first. With uv, Bun 1.4.4 and OpenCode 2 installed:
 
@@ -31,6 +31,40 @@ The standalone wheel is also available for Python library consumers. The archive
 includes the optional proxy with `/openapi.json`, Swagger `/docs`, and opt-in
 `--log` diagnostics. Plugin diagnostics use `options.diagnostics: true`; the CLI
 also needs `--print-logs` for visible events.
+
+## New in 3.3.0
+
+- **Headless container authentication.** The container defaults to
+  `--auth-source auto` (`MVIBE_AUTH_SOURCE`): the exported native keyring
+  credential when present, else the host Vibe CLI's live OIDC token file, so
+  one compose file serves desktop and headless hosts. Startup fails fast,
+  naming the credential docs, when neither is readable, and warns when the
+  mounted token store is already expired.
+- **Live read-only CLI token store.** `MVIBE_VIBE_DATA` (default `$HOME/.vibe`)
+  mounts the headless Vibe CLI home read-only; the proxy rereads
+  `oidc_tokens.json` on every request, so host CLI sign-ins and refreshes
+  apply without re-exporting anything. The proxy never refreshes that store —
+  all credential mounts are read-only, and a reader that cannot persist a
+  rotated refresh token would strand the CLI's stored session. An expired
+  store serves a curated 401 telling you to run Vibe on the host that owns
+  it; the next proxy request works again after the host CLI renews.
+  `scripts/export-container-oidc.py` remains as the snapshot fallback for
+  hosts without a mountable CLI home. See
+  [Linux authentication setup](vibe-authentication.md#headless-linux-no-secret-service).
+- **Compose.** `MVIBE_PROXY_BIND` (default `0.0.0.0`) replaces forced loopback
+  publishing — set `127.0.0.1` to restrict, since the proxy has no caller
+  authentication. `MVIBE_KEYRING_DATA` now defaults to an auto-created
+  `./.container-keyring` instead of being required explicitly: `auto` fails
+  fast instead of silently serving unauthenticated.
+- **`POST /v1/responses`** relays raw to the upstream Responses API,
+  byte-exact in both directions. `/models`, `/chat/completions`, `/responses`
+  and `/embeddings` now also answer without the `/v1` prefix (same routes),
+  so a client base URL with or without `/v1` both work; unknown paths answer
+  a 404 naming the supported endpoints.
+- Offline validation: 2,041 Python tests passed (5 optional checks skipped)
+  and ruff lint passed. The provider package changed only its version line;
+  its native tests, the container build and the cross-platform matrix were
+  not revalidated locally — release CI remains the publication gate.
 
 ## New in 3.2.0
 
