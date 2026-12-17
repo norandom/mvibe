@@ -25,12 +25,12 @@ export function createWorkspaceCommands(root:string,bun:string,nonce=randomBytes
   const resource=objective;
   if(kind==="success"||kind==="nonzero")permissions[resource]="allow";
   const input:Record<string,unknown>=kind==="invalid"?{workdir:directory,timeout:2000,background:false}:{command,workdir:directory,timeout:2000,background:false};
-  const errorMessage=kind==="denied"?`Unable to execute command: ${command}`:kind==="invalid"?`Invalid arguments for tool "shell":\n- command: Missing key\n\nArguments provided:\n${JSON.stringify(input,null,2)}\n\nUpdate the arguments and call the tool again.`:undefined;
+  const errorMessage=kind==="denied"?"Permission denied: shell":kind==="invalid"?`Invalid arguments for tool "shell":\n- command: Missing key\n\nArguments provided:\n${JSON.stringify(input,null,2)}\n\nUpdate the arguments and call the tool again.`:undefined;
   // Pinned 2.2.5 MR/uh/jhe. Normal exit is explicit in native output/metadata;
   // nonzero exit additionally appears in the model-visible native text.
   // Iv.toResultValue retains multiple text parts; openai-compatible 2.0.88
   // serializes that content array as JSON. Freeze it before execution.
-  const expected=kind==="denied"?JSON.stringify({error:{type:"permission.rejected",message:"Permission denied: shell"},content:[]}):kind==="invalid"?JSON.stringify({error:{type:"tool.execution",message:errorMessage},content:[]}):exit?JSON.stringify([{type:"text",text:stdout+stderr},{type:"text",text:process.platform === "win32" ? `Exited with code ${exit}` : `Exit code: ${exit}`} ]):stdout+stderr;
+  const expected=kind==="denied"?JSON.stringify({error:{type:"permission.rejected",message:errorMessage},content:[]}):kind==="invalid"?JSON.stringify({error:{type:"tool.execution",message:errorMessage},content:[]}):exit?JSON.stringify([{type:"text",text:stdout+stderr},{type:"text",text:process.platform === "win32" ? `Exited with code ${exit}` : `Exit code: ${exit}`} ]):stdout+stderr;
   const id=kind==="success"?"shell.stdout-stderr-exit":kind==="nonzero"?"shell.execution-error":kind==="denied"?"shell.denied":"shell.invalid-input";
   const template=kind==="invalid"?{...manifest.cases.find(c=>c.spec.id==="filesystem.invalid-input")!,objective:id,calls:["shell"],spec:{...manifest.cases.find(c=>c.spec.id==="filesystem.invalid-input")!.spec,id,toolIds:["shell"],fixtureKind:"shell" as const}}:manifest.cases.find(c=>c.spec.id===id)!;
   const state={repository:"unchanged",process:"foreground-completed",nonce};

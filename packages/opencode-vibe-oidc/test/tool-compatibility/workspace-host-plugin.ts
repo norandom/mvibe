@@ -69,9 +69,9 @@ export default Plugin.define({id:"tool-workspace",async setup(ctx){
       const output={output:c.q.stdout+c.q.stderr,truncated:false,exit:c.q.exit,status:"completed"};
       const native=e.result.output as Record<string,unknown>;
       if(process.platform !== "win32") {
-        hashOwnedFixture(Object.keys(native).sort(),["exitCode","output","wallTimeSeconds"]);
+        hashOwnedFixture(Object.keys(native).sort(),["exitCode","output","truncated","wallTimeSeconds"]);
         if(typeof native.wallTimeSeconds!=="number"||!Number.isFinite(native.wallTimeSeconds)||native.wallTimeSeconds<0)throw new Error("HOST_RESULT");
-        c.native={output:native.output,truncated:false,exit:native.exitCode,status:"completed"};
+        c.native={output:native.output,truncated:native.truncated,exit:native.exitCode,status:"completed"};
       } else c.native=native;
       hashOwnedFixture(c.native,output);hashOwnedFixture(e.result.metadata,{status:"completed",truncated:false,exit:c.q.exit});
     }

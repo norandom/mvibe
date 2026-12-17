@@ -1,3 +1,13 @@
+# mvibe 3.4.1 — OpenCode 2.6.1 and portable release checks
+
+- The provider now uses OpenCode CLI and plugin SDK 2.6.1 as its reference pair.
+  Host preparation, registration and login tests share the same exact version check.
+- The read-only CLI store test now simulates a denied write on every platform and
+  verifies that the helper never attempts token rotation. This fixes the Windows
+  test without changing how the helper handles credentials.
+- This build includes the CLI token rotation and store discovery changes described
+  under 3.4.0 below.
+
 # mvibe 3.4.0 — CLI-store rotation
 
 - **The proxy rotates the headless CLI token store like the Vibe CLI does.**

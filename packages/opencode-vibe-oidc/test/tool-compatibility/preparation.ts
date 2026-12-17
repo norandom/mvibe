@@ -39,8 +39,10 @@ export function checkPreparedDependencies(read: (path: string) => string, bunVer
   }
 }
 
-export function requireReferenceHostVersion(output: string, expected = "2.3.0"): string {
+export const referenceHostVersion = "2.6.1";
+
+export function requireReferenceHostVersion(output: string, expected = referenceHostVersion): string {
   if (!/^2\.\d+\.\d+$/.test(expected) || output.trim().replace(/^(?:opencode\s+)?v?/i, "") !== expected)
-    throw new Error(expected === "2.3.0" ? "Prepare OpenCode 2.3.0; other versions require separate compatibility evidence" : "Prepare the exact expected OpenCode 2.x pair");
+    throw new Error(expected === referenceHostVersion ? `Prepare OpenCode ${referenceHostVersion}; other versions require separate compatibility evidence` : "Prepare the exact expected OpenCode 2.x pair");
   return expected;
 }

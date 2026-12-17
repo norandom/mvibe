@@ -1,6 +1,6 @@
 """Synthetic service cycling through real credential store and token validation."""
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from authlib.integrations.base_client.errors import OAuthError
 import pytest
@@ -99,7 +99,6 @@ async def test_cli_file_store_read_only_never_rotates(setup, monkeypatch, tmp_pa
     """A read-only CLI store cannot persist a rotated refresh token: rotating
     would consume the CLI's refresh-token rotation and strand its session, so
     the guard fails with the curated error before any issuer call."""
-    import os
     from mvibe_auth import _oidc_credentials as credentials
     from tests.test_credentials import write_cli_tokens_file
     store_dir = tmp_path / 'cli-home'
@@ -107,14 +106,12 @@ async def test_cli_file_store_read_only_never_rotates(setup, monkeypatch, tmp_pa
     path = store_dir / 'oidc_tokens.json'
     write_cli_tokens_file(path, tokens(expires_at=NOW - 1, id_token_expires_at=NOW - 1))
     monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(path))
-    store_dir.chmod(0o555)
-    try:
-        if hasattr(os, 'getuid') and os.getuid() == 0:
-            pytest.skip('read-only permissions do not bind root')
-        with pytest.raises(OidcError, match='token store expired'):
-            await setup.service.access_tokens(require_id_token=True)
-    finally:
-        store_dir.chmod(0o755)
+    # chmod cannot reliably deny directory writes on Windows or as root.
+    probe = Mock(side_effect=PermissionError)
+    monkeypatch.setattr(credentials, '_cli_store_dir_writable', probe)
+    with pytest.raises(OidcError, match='token store expired'):
+        await setup.service.access_tokens(require_id_token=True)
+    probe.assert_called_once_with(path)
     assert setup.calls == []
     assert setup.slot.writes == 0
 

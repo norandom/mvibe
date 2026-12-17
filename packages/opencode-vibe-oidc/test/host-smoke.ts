@@ -1,3 +1,4 @@
+import { referenceHostVersion, requireReferenceHostVersion } from "./tool-compatibility/preparation.js";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -5,7 +6,7 @@ import assert from "node:assert/strict";
 
 // No implicit fallback to the user's active service or profile.
 const host = process.env.OPENCODE_TEST_BINARY;
-if (!host) throw new Error("Set OPENCODE_TEST_BINARY to an explicitly prepared OpenCode 2.3.0 executable; see README.md");
+if (!host) throw new Error(`Set OPENCODE_TEST_BINARY to an explicitly prepared OpenCode ${referenceHostVersion} executable; see README.md`);
 const root = mkdtempSync(join(tmpdir(), "vibe-provider-setup-"));
 const evidence = join(root, "events.txt");
 const env: Record<string, string> = {
@@ -19,7 +20,7 @@ const env: Record<string, string> = {
 try {
   const version = Bun.spawnSync([host, "--version"], { env, cwd: root });
   assert.equal(version.exitCode, 0);
-  assert.match(version.stdout.toString(), /\bv2\.2\.5\b/, "Unverified host: rerun compatibility preparation with a matching SDK");
+  requireReferenceHostVersion(version.stdout.toString());
   const plugin = join(root, "plugins", "synthetic");
   mkdirSync(plugin, { recursive: true });
   // Host imports the typed fixture directly; it resolves the locked package's dependencies.
@@ -33,7 +34,7 @@ try {
   assert.match(out, /vibe-setup-synthetic\/setup-model/);
   const events = readFileSync(evidence, "utf8");
   for (const event of ["provider-transform", "integration-transform", "sdk-hook-registered", "setup-complete"]) assert.ok(events.includes(event), `Missing ${event}: ${events}`);
-  console.log("OpenCode 2.3.0 / @opencode/plugin 2.3.0: synthetic plugin, transforms, scoped hook registration and model visibility PASS");
+  console.log(`OpenCode ${referenceHostVersion} / @opencode/plugin ${referenceHostVersion}: synthetic plugin, transforms, scoped hook registration and model visibility PASS`);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

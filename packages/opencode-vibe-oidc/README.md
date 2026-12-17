@@ -2,7 +2,7 @@
 
 This package currently exports the V2 SDK `Plugin` namespace as a packaging surface. The synthetic plugin in `test/` is a development fixture. Production Vibe provider/authentication behavior belongs to subsequent tasks.
 
-Verified on Windows x64 with Bun 1.4.4, TypeScript 5.9.3, `@opencode/plugin` 2.2.5 and the bundled OpenCode CLI reporting `opencode v2.2.5`. The user reports desktop 2.2.6; that version has not been tested. OpenCode 2 remains the target release line, including automatic updates. New versions remain unverified until compatibility checks run.
+The reference environment uses Bun 1.4.4, TypeScript 5.9.3 and OpenCode CLI and plugin SDK 2.6.1. Run the compatibility checks before changing the reference pair.
 
 `@ai-sdk/openai-compatible` 2.0.88 exposes the LanguageModelV3 contract used by this host. Adapter major 3 currently exposes V4 and is unsuitable for this pair. All resolved versions and integrity hashes are in `bun.lock`. `effect` and SDK modules remain external JavaScript imports; the OpenCode loader supplies its shared runtime instances.
 
@@ -16,7 +16,7 @@ $env:OPENCODE_TEST_SOURCE = 'C:/Users/mariu/AppData/Local/Programs/OpenCode/reso
 bun run prepare:host
 ```
 
-`prepare:host` checks the source binary's version and copies it into `.host/`, recording its SHA256. It never launches an active user service. A separately downloaded matching 2.2.5 CLI executable can be supplied instead. The locked `@opencode/cli` package records the host dependency, but its install-time platform/postinstall behavior is not relied on for copying the test binary. Missing executables or mismatched versions fail with setup guidance. Source binaries are never downloaded during tests or requests.
+`prepare:host` checks the source binary's version and copies it into `.host/`, recording its SHA256. It never launches an active user service. A separately downloaded matching 2.6.1 CLI executable can be supplied instead. The locked `@opencode/cli` package records the host dependency, but its install-time platform/postinstall behavior is not relied on for copying the test binary. Missing executables or mismatched versions fail with setup guidance. Source binaries are never downloaded during tests or requests.
 
 ## Offline verification
 

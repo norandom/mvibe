@@ -1,3 +1,4 @@
+import { referenceHostVersion, requireReferenceHostVersion } from "./tool-compatibility/preparation.js";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,7 +17,8 @@ try {
     PYTHONPATH: root + (process.platform === "win32" ? ";" : ":") + resolve("../.."), VIBE_TEST_MODE_FILE: modeFile,
   };
   const version = Bun.spawnSync([host, "--version"], { env });
-  assert.match(version.stdout.toString(), /\bv2\.2\.5\b/);
+  assert.equal(version.exitCode, 0);
+  requireReferenceHostVersion(version.stdout.toString());
   // Public-session stand-in installed only in this isolated child interpreter.
   // No real browser, credentials, callback listener or external HTTP is used.
   writeFileSync(join(root, "sitecustomize.py"), `import asyncio, os, socket, webbrowser\nfrom datetime import datetime, timezone\nfrom types import SimpleNamespace\nfrom mvibe_auth import LoginHandle, LoginCompleted, LoginReusedCurrent, AuthFailure\nimport mvibe_auth.login_cli as cli\ndef deny(*a, **k): raise RuntimeError('offline fixture')\nsocket.create_connection = deny\nwebbrowser.open = deny\nclass Session:\n config = SimpleNamespace(audience='https://inference.example.test')\n def __init__(self, config):\n  self.mode = open(os.environ['VIBE_TEST_MODE_FILE']).read()\n async def start_login(self): return LoginHandle('synthetic', '', datetime.now(timezone.utc))\n async def wait_login(self, attempt):\n  if self.mode == 'cancelled':
@@ -38,7 +40,7 @@ try {
   assert.equal(result.results.length, 1);
   assert.deepEqual(result.value, { type: "key", key: "vibe-oidc-connected-v1" });
   }
-  console.log("OpenCode 2.3.0 production registration: command completed/reused_current/failed/cancelled and marker-only credential PASS");
+  console.log(`OpenCode ${referenceHostVersion} production registration: command completed/reused_current/failed/cancelled and marker-only credential PASS`);
 } finally { rmSync(root, { recursive: true, force: true }); }
 
 

@@ -34,7 +34,7 @@ Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser
 Actions first builds/checks in Dagger on Linux, then runs native regression tests
 and the exact same archive's install smoke on Ubuntu 24.04 x64, Windows 2025 x64
 and macOS 15 arm64. It also loads the extracted JavaScript provider through the
-actual OpenCode 2.2.5 native host, using synthetic authentication/inference and
+actual OpenCode 2.6.1 native host, using synthetic authentication/inference and
 isolated homes. No live credentials, browser login or account access are needed.
 Installer tests exercise JSONC preservation, backups, idempotency and paths with
 spaces. Other architectures are not native-tested by this matrix.

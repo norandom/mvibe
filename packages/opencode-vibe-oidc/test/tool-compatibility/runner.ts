@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { OpenCode } from "@opencode/client";
 import { WINDOWS_JOB_SOURCE } from "../../src/windows-job.js";
-import { requireReferenceHostVersion, checkPreparedDependencies } from "./preparation.js";
+import { referenceHostVersion, requireReferenceHostVersion, checkPreparedDependencies } from "./preparation.js";
 import { parseWorkspaceQueryProbe, parseWorkspaceMutationProbe } from "./workspace-query-report.js";
 import { parseCapabilityReport } from "./capability.js";
 import { createWorkspaceCommands } from "./fixtures/workspace.js";
@@ -118,7 +118,7 @@ export async function smokeOfflineHost(options: OfflineHostOptions, signal?: Abo
     writeFileSync(jobScript, WINDOWS_JOB_SOURCE);
     writeFileSync(join(root, "sitecustomize.py"), readFileSync(resolve(packageRoot, "test/host-integration-sitecustomize.py")));
     if(options.workspaceMutationProbe)run("git",["init","--quiet"]);
-    const hostVersion = requireReferenceHostVersion(run(options.host, ["--version"]), process.env.VIBE_EXPECTED_HOST_VERSION ?? "2.3.0");
+    const hostVersion = requireReferenceHostVersion(run(options.host, ["--version"]), process.env.VIBE_EXPECTED_HOST_VERSION ?? referenceHostVersion);
     for (const name of ["@opencode/plugin", "@opencode/cli", "@opencode/protocol", "@opencode/client"])
       if (JSON.parse(readFileSync(join(packageRoot,"node_modules",name,"package.json"),"utf8")).version !== hostVersion) throw new Error("HOST_RUNTIME");
     if (run(options.bun, ["--version"]) !== "1.4.4") throw new Error("HOST_RUNTIME");

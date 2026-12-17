@@ -1,3 +1,4 @@
+import { referenceHostVersion } from "./preparation.js";
 /** Focused MCP family artifact checks using existing recorder and hash helpers. */
 import { fixtureHash,DEFAULT_CASE_MANIFEST,materializeCase } from "./cases.js";
 import { createRoundTripRecorder } from "./observe.js";
@@ -6,7 +7,7 @@ import { MCP_TOOL,mcpRecipe } from "./fixtures/mcp-recipe.js";
 export function parseMcpProbe(value:unknown):any{
  const r=value as any,fail=():never=>{throw new Error("HOST_MCP_EVIDENCE");};
  try{
-  if(!r||r.hostVersion!==(process.env.VIBE_EXPECTED_HOST_VERSION??"2.3.0")||r.ready!==true||r.stage!=="complete"||r.failureCode!=="none"||r.runId!=="mcp-baseline"||r.sdk!=="1.32.2"||r.model!=="vibe-oidc/synthetic-model"||r.live!=="unverified"||r.allToolCompatibility!=="unverified"||r.records?.length!==3||r.server?.length!==10||r.permissions?.length!==3)fail();
+  if(!r||r.hostVersion!==(process.env.VIBE_EXPECTED_HOST_VERSION??referenceHostVersion)||r.ready!==true||r.stage!=="complete"||r.failureCode!=="none"||r.runId!=="mcp-baseline"||r.sdk!=="1.32.2"||r.model!=="vibe-oidc/synthetic-model"||r.live!=="unverified"||r.allToolCompatibility!=="unverified"||r.records?.length!==3||r.server?.length!==10||r.permissions?.length!==3)fail();
   const nonce=r.records[0].input.payload.nonce,recipe=mcpRecipe(nonce),scopeHash=fixtureHash({recipe,server:"owned",host:r.hostVersion});
   if(r.scopeHash!==scopeHash||r.processCleanup?.exited!==true||r.processCleanup?.withinBudget!==true||r.processCleanup.pids.length!==1)fail();
   if(new Set(r.records.map((c:any)=>c.sessionId)).size!==3||new Set(r.records.map((c:any)=>c.call?.hostMessageId)).size!==3)fail();

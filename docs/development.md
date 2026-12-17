@@ -41,7 +41,7 @@ and may download them. When copying that script, retain `mvibe_auth/`,
 
 ## Linux and rolling OpenCode updates
 
-The reference pair is now OpenCode CLI/SDK **2.3.0**. Roll forward by updating both
+The reference pair is now OpenCode CLI/SDK **2.6.1**. Roll forward by updating both
 `@opencode/plugin` and `@opencode/cli`, regenerating the Bun lock, then running the
 unit, real-host and tool baseline checks. Keep historical contract snapshots;
 review the new contract differences before adding a new versioned reference.

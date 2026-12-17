@@ -32,6 +32,7 @@ test("command recipes freeze trusted stdout stderr and exit expectations before 
  expect(ok!.stdout).toContain(ok!.nonce);expect(ok!.stderr).toContain(ok!.nonce);
  expect(ok!.exit).toBe(0);expect(failed!.exit).toBe(7);
  expect(failed!.expected).toContain(process.platform === "win32" ? "Exited with code 7" : "Exit code: 7");
+ expect(denied!.errorMessage).toBe("Permission denied: shell");
  expect(denied!.expected).toContain("permission.rejected");expect(invalid!.input).not.toHaveProperty("command");
  expect(f.commands.filter(q=>q.kind==="success"||q.kind==="nonzero").every(q=>f.permissions[q.permissionResources[0]!] === "allow")).toBe(true);
  expect(f.permissions[denied!.permissionResources[0]!]).toBeUndefined();
