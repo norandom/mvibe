@@ -73,7 +73,8 @@ publishes `${MVIBE_PROXY_BIND:-0.0.0.0}:${MVIBE_PROXY_PORT:-8765}:8765`
 loopback — the proxy has no caller authentication, so anyone who can reach a
 published port can use the Vibe credentials; inside the container the proxy
 always binds `0.0.0.0`, which port publishing requires)
-and mounts the Vibe credentials read-only:
+and mounts the Vibe credentials (headless token store writable for rotation,
+native keyring export read-only):
 
 ```bash
 # On this workstation the Docker daemon runs in WSL Debian, so run compose there:
@@ -93,8 +94,9 @@ docker compose up --build
 docker compose run --rm --service-ports proxy --auth-source oidc --login
 # headless host (no OS keyring; Vibe CLI signed in via OIDC file store):
 #   the $HOME/.vibe live mount is the default — the proxy rereads the CLI's
-#   oidc_tokens.json on every request, so host sign-ins and refreshes apply
-#   without any export (see docs/vibe-authentication.md, "Headless Linux")
+#   oidc_tokens.json on every request, and rotates expired tokens in place
+#   under the CLI's own lock protocol (see docs/vibe-authentication.md,
+#   "Rotation"), so host sign-ins and idle-CLI expiry both need no export
 #   (snapshot fallback without a mountable home: scripts/export-container-oidc.py)
 # the container defaults to --auth-source auto: native keyring export when
 # present, else the headless OIDC token file; MVIBE_AUTH_SOURCE overrides.
@@ -120,9 +122,11 @@ OpenCode provider. It reads the keyring through a file backend
 (`PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring`, installed via the
 optional `docker` extra), because a container has no OS keyring/D-Bus. Windows
 Credential Manager is not a file: export the two entries once into the mounted
-`keyring_pass.cfg`, or sign in inside the container as shown above. The mounts
-are read-only, so in-container OIDC refresh cannot persist a renewed token;
-the default existing-vibe flow leaves renewal to normal Vibe.
+`keyring_pass.cfg`, or sign in inside the container as shown above. The
+headless CLI token store is mounted writable: when its tokens expire the
+proxy rotates them under the CLI's own lock protocol (see
+docs/vibe-authentication.md, "Rotation"); make that mount read-only to refuse
+rotation instead. The native keyring export stays read-only.
 
 ## 3. Check health, models and a chat response with curl
 

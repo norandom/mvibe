@@ -18,6 +18,7 @@ from mvibe_auth._auth_contracts import (
 )
 from mvibe_auth._oidc_config import OidcError
 from mvibe_auth._oidc_credentials import OidcTokens
+from mvibe_auth._oidc_credentials import cli_store_writable as _cli_store_writable
 from mvibe_auth._oidc_runtime import OidcRuntime
 from mvibe_auth._oidc_service import OidcAttempt, OidcService
 
@@ -114,7 +115,6 @@ class AuthSession:
         return self._runtime.stored_credential()
 
     def stored_token_fresh(self) -> bool | None:
-        """Whether the stored session is usable without a refresh; None when signed out."""
         return self._runtime.stored_token_fresh()
 
     def _matches_config(self, tokens: OidcTokens) -> bool:
@@ -198,6 +198,17 @@ class AuthSession:
         await self._service.store._wait_for_worker(self._close_task)
 
 
+def cli_token_store_writable() -> bool:
+    """Whether the configured live CLI token store can be rotated by this process.
+
+    True only when ``MVIBE_OIDC_TOKENS_FILE`` names a CLI store whose directory
+    this process can write to (the refresh lock can be created). A False answer
+    with an expired store means requests can only fail until the host Vibe CLI
+    renews the store; a writable store rotates like the CLI on first use.
+    """
+    return _cli_store_writable()
+
+
 __all__ = ['AuthConfig', 'AuthError', 'AuthFailure', 'AuthFailureCode', 'AuthSnapshot',
            'AuthSession', 'AuthStatus', 'LoginCompleted', 'LoginHandle', 'LoginOutcome',
-           'LoginReusedCurrent', 'auth_error_message']
+           'LoginReusedCurrent', 'auth_error_message', 'cli_token_store_writable']

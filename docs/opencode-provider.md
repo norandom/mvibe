@@ -193,6 +193,14 @@ Explicit `--auth-source oidc` retains the experimental ID-token login/refresh
 flow. See [the authentication writeup](vibe-authentication.md) for why the two
 browser paths differ and what the user confirmed about quota attribution.
 
+On a headless host (no OS keyring backend), the direct plugin's `authSource:
+"oidc"` helper discovers the Vibe CLI's own keyring-less token store
+(`$VIBE_HOME/oidc_tokens.json`) with no configuration, exactly like the CLI:
+the shared session is served as-is and, when it expires, rotated in place under
+the CLI's lock protocol (see [Rotation](vibe-authentication.md)). `authSource:
+"existing-vibe"` stays the desktop native-keyring path and finds nothing
+headless; prefer `"oidc"` (direct plugin) or the proxy there.
+
 Diagnostic logging defaults to off for both consumers. Add `"diagnostics": true`
 to the direct plugin's `options` object for safe JSON `provider_request` events
 on stderr. Add `--log` to the proxy command for safe structlog `proxy_request`

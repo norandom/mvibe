@@ -66,6 +66,10 @@ def write(self, raw):
 
 
 credentials.OidcCredentialStore._write_encrypted = write
+# The pre-import guards deny keyring.get_keyring; this worker stores its
+# synthetic session in the patched keyring slot below, so keep the store's
+# backend selection on the desktop rule.
+credentials._keyring_backend_available = lambda: True
 keyring.get_password = read
 keyring.set_password = write_key
 config = api.AuthConfig(issuer='https://synthetic.invalid', client_id='synthetic-client',

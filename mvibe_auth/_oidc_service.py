@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 import secrets
 import time
@@ -27,6 +28,7 @@ from mvibe_auth._oidc_credentials import (
     OidcCredentialStore,
     OidcStorageError,
     OidcTokens,
+    cli_refresh_lock,
     loaded_from_cli_tokens_file,
 )
 from mvibe_auth._oidc_platform_credentials import OidcPlatformCredentialProvider
@@ -273,57 +275,53 @@ class OidcService:
                     not require_id_token or self._fresh_id(tokens)
                 ):
                     return tokens
-                if loaded_from_cli_tokens_file():
-                    # The live CLI store belongs to the Vibe CLI that renews
-                    # it. This reader cannot persist a rotated refresh token
-                    # (typically a read-only container mount), so refreshing
-                    # here would consume the CLI's refresh-token rotation and
-                    # strand its stored session. Serve the token as-is and
-                    # fail clearly instead; the next host-side Vibe refresh
-                    # renews the mounted store and this reader picks it up.
-                    raise OidcError(
-                        "OIDC token store expired: the read-only Vibe CLI "
-                        "token store is only renewed by running Vibe on the "
-                        "host that owns it")
                 if tokens.refresh_token is None or not tokens.refresh_token.get_secret_value():
                     raise OidcError("OIDC re-login required: no refresh token")
                 if tokens.refresh_token == rejected_refresh:
                     raise OidcError("OIDC re-login required: refresh token rejected")
-                session = self.client.session()
-                async with cast(httpx2.AsyncClient, session):
-                    metadata = await self.client.discover(session)
-                    try:
-                        raw = await session.refresh_token(
-                            metadata.token_endpoint,
-                            refresh_token=tokens.refresh_token.get_secret_value(),
-                            scope=None,
+                # A CLI-file source rotates like the Vibe CLI: the dedicated
+                # cross-process refresh lock is held across the issuer round
+                # trip and the compare-and-swap commit, so a host CLI refresh
+                # and this refresh serialize. A read-only mount fails inside
+                # the guard before any issuer call, so the CLI's rotation is
+                # never consumed without persisting the rotated token.
+                guard = cli_refresh_lock() if loaded_from_cli_tokens_file() else nullcontext()
+                async with guard:
+                    session = self.client.session()
+                    async with cast(httpx2.AsyncClient, session):
+                        metadata = await self.client.discover(session)
+                        try:
+                            raw = await session.refresh_token(
+                                metadata.token_endpoint,
+                                refresh_token=tokens.refresh_token.get_secret_value(),
+                                scope=None,
+                            )
+                        except OAuthError as exc:
+                            if exc.error != "invalid_grant":
+                                raise OidcError("OIDC refresh failed; retry the probe later") from None
+                            current = await self.store.reload()
+                            if OidcCredentialStore._matches(current, tokens):
+                                raise OidcError("OIDC re-login required: refresh token rejected") from None
+                            rejected_refresh = tokens.refresh_token
+                            budget.conflict()
+                            # A newer usable set should be reused even after an
+                            # explicit refresh of the rejected original set.
+                            force_refresh = False
+                            continue
+                        updated = await self.client.validated_tokens(
+                            session, metadata, raw, previous=tokens
                         )
-                    except OAuthError as exc:
-                        if exc.error != "invalid_grant":
-                            raise OidcError("OIDC refresh failed; retry the probe later") from None
-                        current = await self.store.reload()
-                        if OidcCredentialStore._matches(current, tokens):
-                            raise OidcError("OIDC re-login required: refresh token rejected") from None
-                        rejected_refresh = tokens.refresh_token
-                        budget.conflict()
-                        # A newer usable set should be reused even after an
-                        # explicit refresh of the rejected original set.
-                        force_refresh = False
-                        continue
-                    updated = await self.client.validated_tokens(
-                        session, metadata, raw, previous=tokens
-                    )
-                if not updated.same_identity(tokens):
-                    raise OidcError("OIDC refresh changed the authenticated identity")
-                if require_id_token and not self._fresh_id(updated):
-                    raise OidcError("OIDC re-login required: ID token was not renewed")
-                if not self._fresh(updated.expires_at):
-                    raise OidcError("OIDC re-login required: access token was not renewed")
-                self.config.require_enabled()
-                if await self.store.save_if_current(updated, expected=tokens):
-                    return updated
-                budget.conflict()
-                force_refresh = False
+                    if not updated.same_identity(tokens):
+                        raise OidcError("OIDC refresh changed the authenticated identity")
+                    if require_id_token and not self._fresh_id(updated):
+                        raise OidcError("OIDC re-login required: ID token was not renewed")
+                    if not self._fresh(updated.expires_at):
+                        raise OidcError("OIDC re-login required: access token was not renewed")
+                    self.config.require_enabled()
+                    if await self.store.save_if_current(updated, expected=tokens):
+                        return updated
+                    budget.conflict()
+                    force_refresh = False
 
     @staticmethod
     def _fresh(expires_at: float | None) -> bool:

@@ -8,12 +8,30 @@ from threading import Event
 
 import keyring
 from keyring.errors import KeyringError, PasswordDeleteError
+from pydantic import SecretStr
 import pytest
 
 from mvibe_auth import _oidc_credentials as credentials
 from mvibe_auth._oidc_credentials import (
     ABSENT, OidcCredentialStore, OidcStorageError, OidcTenant, OidcTokens,
 )
+from keyring.backends.fail import Keyring as FailKeyring
+from keyring.backends.null import Keyring as NullKeyring
+
+# The real backend rule, captured at collection time before the per-test cache
+# reset replaces the module attribute with the desktop default (conftest).
+_REAL_BACKEND_RULE = credentials._keyring_backend_available
+
+
+class _SyntheticOSBackend:
+    """Stands in for a native OS credential store (Secret Service & co.)."""
+
+
+class _SyntheticAltFileBackend:
+    """Stands in for a keyrings.alt file backend (PlaintextKeyring & co.)."""
+
+
+_SyntheticAltFileBackend.__module__ = "keyrings.alt.file"
 
 
 def tokens(**changes):
@@ -71,6 +89,161 @@ async def test_configured_but_unreadable_cli_tokens_file_is_never_signed_out(slo
         await OidcCredentialStore().reload()
     assert "synthetic-access" not in str(error.value)
     assert error.value.__cause__ is None
+
+
+@pytest.mark.anyio
+async def test_cli_file_save_if_current_rotates_like_the_cli(slot, monkeypatch, tmp_path):
+    path = tmp_path / "oidc_tokens.json"
+    write_cli_tokens_file(path, tokens())
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["entries"]["unrelated-entry"] = "preserved"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(path))
+    expected = await OidcCredentialStore().reload()
+    rotated = expected.model_copy(update={"access_token": SecretStr("rotated-access")})
+    assert await OidcCredentialStore().save_if_current(rotated, expected=expected) is True
+    document = json.loads(path.read_text(encoding="utf-8"))
+    assert document["entries"]["unrelated-entry"] == "preserved"
+    entry = json.loads(document["entries"][credentials._KEYRING_ENTRY])
+    assert entry["session_id"] == "synthetic-session"
+    assert entry["access_token"] == "rotated-access"
+    assert await OidcCredentialStore().reload() == rotated
+
+
+@pytest.mark.anyio
+async def test_cli_file_save_rejects_a_peer_rotation(slot, monkeypatch, tmp_path):
+    path = tmp_path / "oidc_tokens.json"
+    write_cli_tokens_file(path, tokens())
+    monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(path))
+    expected = await OidcCredentialStore().reload()
+    rotated = expected.model_copy(update={"access_token": SecretStr("peer-rotated-access")})
+    write_cli_tokens_file(path, rotated)
+    assert await OidcCredentialStore().save_if_current(
+        expected.model_copy(update={"access_token": SecretStr("rotated-access")}), expected=expected) is False
+    assert await OidcCredentialStore().reload() == rotated
+
+
+def test_cli_file_save_tenant_writes_the_cli_store(slot, monkeypatch, tmp_path):
+    path = tmp_path / "oidc_tokens.json"
+    write_cli_tokens_file(path, tokens())
+    monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(path))
+    store = OidcCredentialStore()
+    current = store._load()
+    assert current is not None
+    assert store.save_tenant(current, tenant(selection="override")) is True
+    entry = json.loads(json.loads(path.read_text(encoding="utf-8"))["entries"][credentials._KEYRING_ENTRY])
+    assert entry["tenant"] == tenant(selection="override").model_dump()
+    assert entry["session_id"] == "synthetic-session"
+
+
+def test_cli_store_writable_reflects_the_mount(slot, monkeypatch, tmp_path):
+    import os
+    monkeypatch.delenv(credentials._CLI_TOKENS_FILE_ENV, raising=False)
+    assert credentials.cli_store_writable() is False
+    store_dir = tmp_path / "cli-home"
+    store_dir.mkdir()
+    path = store_dir / "oidc_tokens.json"
+    write_cli_tokens_file(path, tokens())
+    monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(path))
+    assert credentials.cli_store_writable() is True
+    if hasattr(os, "getuid") and os.getuid() != 0:
+        store_dir.chmod(0o555)
+        try:
+            assert credentials.cli_store_writable() is False
+        finally:
+            store_dir.chmod(0o755)
+
+
+@pytest.mark.anyio
+async def test_discovered_cli_store_loads_without_a_keyring_backend(slot, monkeypatch, tmp_path):
+    """The OpenCode helper runs on the host: with no OS keyring backend it
+    discovers the CLI's own keyring-less store, exactly like the CLI."""
+    monkeypatch.setattr(credentials, "_keyring_backend_available", lambda: False)
+    monkeypatch.delenv(credentials._CLI_TOKENS_FILE_ENV, raising=False)
+    vibe_home = tmp_path / "vibe-home"
+    (vibe_home).mkdir()
+    write_cli_tokens_file(vibe_home / "oidc_tokens.json", tokens())
+    monkeypatch.setenv("VIBE_HOME", str(vibe_home))
+    assert await OidcCredentialStore().reload() == tokens()
+    assert credentials.loaded_from_cli_tokens_file()
+
+
+@pytest.mark.anyio
+async def test_discovered_cli_store_absent_reads_as_signed_out(slot, monkeypatch, tmp_path):
+    monkeypatch.setattr(credentials, "_keyring_backend_available", lambda: False)
+    monkeypatch.delenv(credentials._CLI_TOKENS_FILE_ENV, raising=False)
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path / "no-cli"))
+    assert await OidcCredentialStore().reload() is None
+
+
+@pytest.mark.anyio
+async def test_configured_mount_outranks_the_discovered_store(slot, monkeypatch, tmp_path):
+    monkeypatch.setattr(credentials, "_keyring_backend_available", lambda: False)
+    mount = tmp_path / "mount" / "oidc_tokens.json"
+    mount.parent.mkdir()
+    write_cli_tokens_file(mount, tokens(subject="mounted-person"))
+    monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(mount))
+    vibe_home = tmp_path / "vibe-home"
+    vibe_home.mkdir()
+    write_cli_tokens_file(vibe_home / "oidc_tokens.json", tokens())
+    monkeypatch.setenv("VIBE_HOME", str(vibe_home))
+    assert (await OidcCredentialStore().reload()).subject == "mounted-person"
+
+
+@pytest.mark.anyio
+async def test_keyring_backend_keeps_the_discovered_store_unconsulted(slot, monkeypatch, tmp_path):
+    monkeypatch.delenv(credentials._CLI_TOKENS_FILE_ENV, raising=False)
+    vibe_home = tmp_path / "vibe-home"
+    vibe_home.mkdir()
+    write_cli_tokens_file(vibe_home / "oidc_tokens.json", tokens(subject="file-person"))
+    monkeypatch.setenv("VIBE_HOME", str(vibe_home))
+    slot.legacy = tokens(subject="slot-person").model_dump_json()
+    assert (await OidcCredentialStore().reload()).subject == "slot-person"
+    assert not credentials.loaded_from_cli_tokens_file()
+
+
+@pytest.mark.parametrize("backend,expected", [
+    (FailKeyring(), False),
+    (NullKeyring(), False),
+    (_SyntheticAltFileBackend(), False),
+    (_SyntheticOSBackend(), True),
+    (None, False),
+], ids=["fail", "null", "keyrings-alt-file", "native-os", "unresolvable"])
+def test_keyring_backend_rule_counts_only_os_credential_stores(monkeypatch, backend, expected):
+    """The real rule: fail/null and third-party keyrings.* file backends are not
+    usable OS keyrings; a native OS backend is; an unresolvable keyring is not."""
+    def resolve():
+        if backend is None:
+            raise RuntimeError("no backend")
+        return backend
+    monkeypatch.setattr(keyring, "get_keyring", resolve)
+    assert _REAL_BACKEND_RULE() is expected
+
+
+def test_keyring_backend_rule_rejects_plaintext_keyring(monkeypatch):
+    """Regression: a host whose only resolvable backend is keyrings.alt's
+    PlaintextKeyring has no OS keyring — the Vibe CLI keeps its session in the
+    keyring-less file store there, and this library must look there too."""
+    module = pytest.importorskip("keyrings.alt.file")
+    monkeypatch.setattr(keyring, "get_keyring", lambda: module.PlaintextKeyring())
+    assert _REAL_BACKEND_RULE() is False
+
+
+@pytest.mark.anyio
+async def test_file_backend_still_discovers_the_cli_store(monkeypatch, tmp_path):
+    """The OpenCode helper on a host whose only keyring backend is a keyrings.alt
+    file backend discovers the CLI's keyring-less store exactly like the CLI, so
+    the shared session is visible and rotatable at OpenCode start."""
+    monkeypatch.setattr(credentials, "_keyring_backend_available", _REAL_BACKEND_RULE)
+    monkeypatch.setattr(keyring, "get_keyring", lambda: _SyntheticAltFileBackend())
+    monkeypatch.delenv(credentials._CLI_TOKENS_FILE_ENV, raising=False)
+    vibe_home = tmp_path / "vibe-home"
+    vibe_home.mkdir()
+    write_cli_tokens_file(vibe_home / "oidc_tokens.json", tokens())
+    monkeypatch.setenv("VIBE_HOME", str(vibe_home))
+    assert await OidcCredentialStore().reload() == tokens()
+    assert credentials.loaded_from_cli_tokens_file()
+    assert credentials.cli_store_writable() is True
 
 
 @pytest.fixture

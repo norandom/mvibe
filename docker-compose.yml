@@ -3,13 +3,16 @@
 # who can reach the port can use the Vibe credentials. Set MVIBE_PROXY_BIND=127.0.0.1
 # to restrict publishing to loopback.
 #
-# Credential mounts (read-only), resolved on the Docker host. The container
+# Credential mounts, resolved on the Docker host. The container
 # runs --auth-source auto (MVIBE_AUTH_SOURCE): the native keyring export when
 # present, else the live OIDC token file. See docs/vibe-authentication.md.
 #   MVIBE_VIBE_DATA     the Vibe CLI home (default $HOME/.vibe) containing
-#                       oidc_tokens.json — the headless login. Mounted live and
-#                       read-only: host CLI token refreshes are picked up on
-#                       the next request, no snapshot re-export needed.
+#                       oidc_tokens.json — the headless login. Mounted live
+#                       and WRITABLE: the proxy rotates the OIDC tokens in
+#                       place exactly like the CLI (sibling flock, .refresh
+#                       lock across the refresh, atomic replace), so host CLI
+#                       refreshes are picked up AND an idle CLI's expired
+#                       tokens are renewed by the proxy itself.
 #   MVIBE_KEYRING_DATA  private file-keyring directory with the exported
 #                       native desktop login (default ./.container-keyring,
 #                       created empty when absent):
@@ -43,15 +46,19 @@ services:
       - "${MVIBE_PROXY_BIND:-0.0.0.0}:${MVIBE_PROXY_PORT:-8765}:8765"
     volumes:
       - "${MVIBE_AUTH_DATA:-./.container-auth}:/data/mvibe-auth:ro"
-      # Desktop native login (above) or headless CLI token store, both read-only.
-      # On Windows (Podman) ${HOME} is empty: set MVIBE_VIBE_DATA and
-      # MVIBE_KEYRING_DATA explicitly, e.g. MVIBE_VIBE_DATA=C:\Users\mariu\.vibe
+      # Desktop native login export stays read-only; the headless CLI token
+      # store below is writable for rotation. On Windows (Podman) ${HOME} is
+      # empty: set MVIBE_VIBE_DATA and MVIBE_KEYRING_DATA explicitly, e.g.
+      # MVIBE_VIBE_DATA=C:\Users\mariu\.vibe
       - "${MVIBE_KEYRING_DATA:-./.container-keyring}:/data/python_keyring:ro"
       # The headless Vibe CLI renews oidc_tokens.json in place; mounting its
       # parent directory (not the file) keeps the view live across the CLI's
-      # atomic replaces. The image runs as uid 1000 and the store is 0600, so
-      # the host user must be uid 1000 too (compose.podman.yml handles Podman).
-      - "${MVIBE_VIBE_DATA:-$HOME/.vibe}:/data/vibe:ro"
+      # atomic replaces. The mount is writable so the proxy can rotate the
+      # tokens under the CLI's own lock protocol when they expire idle; make
+      # it read-only to refuse rotation instead (curated 401 until the host
+      # CLI runs). The image runs as uid 1000 and the store is 0600, so the
+      # host user must be uid 1000 too (compose.podman.yml handles Podman).
+      - "${MVIBE_VIBE_DATA:-$HOME/.vibe}:/data/vibe"
       # mmhmem state (statistics, caches, audit log) persists next to this
       # file in ./mmhmem-data (bind mount, resolved against the compose file's
       # directory). The checkout ships the directory with a .gitkeep so it is

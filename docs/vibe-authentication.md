@@ -74,31 +74,46 @@ the keyring-less file store `$VIBE_HOME/oidc_tokens.json` (default
 `~/.vibe/oidc_tokens.json`, entry `cli-oidc:v1:tokens`).
 
 The container reads that file **directly and live**: `docker-compose.yml`
-mounts the CLI home read-only (`MVIBE_VIBE_DATA`, default `$HOME/.vibe`) and
-points `MVIBE_OIDC_TOKENS_FILE` at the mounted store. The library rereads it
-on every request, so a host CLI token refresh applies to the next proxy
-request — no snapshot export and nothing to re-run after signing in again.
-The library drops the CLI-only `session_id` field (its `OidcTokens` model
-forbids extras) and never writes to the CLI's store; token renewal stays
-owned by the host CLI. The image runs as uid 1000 and the store is mode 0600,
-so mount it from a uid 1000 host user (rootless Podman: `compose.podman.yml`).
+mounts the CLI home (`MVIBE_VIBE_DATA`, default `$HOME/.vibe`) and points
+`MVIBE_OIDC_TOKENS_FILE` at the mounted store. The library rereads it on
+every request, so a host CLI token refresh applies to the next proxy request
+— no snapshot export and nothing to re-run after signing in again. The
+library drops the CLI-only `session_id` field when loading (its `OidcTokens`
+model forbids extras) and carries it forward on every write. The image runs
+as uid 1000 and the store is mode 0600, so mount it from a uid 1000 host user
+(rootless Podman: `compose.podman.yml`).
 
-The proxy **never refreshes** that store. OIDC refresh tokens rotate on use,
-and a reader that cannot persist the rotated token (all credential mounts are
-read-only) would consume the CLI's rotation and strand its stored session:
-the CLI's own next refresh would be rejected and demand a browser sign-in
-again. So the proxy serves the token exactly as mounted, and when the access
-or ID token has expired it fails the request with a curated 401 —
+### Rotation: the proxy renews the store like the CLI does
+
+The mount is writable, and when the mounted access or ID token expires the
+proxy rotates it **exactly like the Vibe CLI** — one shared rotation chain,
+not a divergent copy:
+
+- The CLI's dedicated cross-process refresh lock (`.<store>.refresh.lock`
+  beside `oidc_tokens.json`) is held across the whole issuer round trip and
+  the commit, so a host CLI refresh and a proxy refresh serialize; after a
+  30 s wait it proceeds unlocked like the CLI, with compare-and-swap and the
+  peer-rotation reload still guarding correctness.
+- The commit mirrors the CLI's `FileTokenStore.set`: under the sibling flock
+  (`.<store>.lock`), re-read the document, carry the CLI-only `session_id`
+  forward, preserve every other entry and the document version, then
+  atomically replace the file (mode 0600, same-directory fsynced temp).
+- Compare-and-swap persistence: if a peer rotated first, the commit is
+  rejected and the fresher peer tokens are served instead.
+
+A **read-only** mount refuses rotation before any issuer call (a rotation
+that cannot persist the rotated refresh token would strand the CLI's
+session); such requests fail with the curated 401 —
 
 ```json
 {"error": {"message": "The mounted Vibe token store expired; run Vibe on the
 host that owns it to renew it, then retry."}}
 ```
 
-— and `--auth-source auto` prints a startup warning when the store is already
-expired at boot. Renewal is one command on the host: run any `vibe` session
-(the CLI refreshes its store on use), and the next proxy request works again,
-without restarting the container.
+— and `--auth-source auto` prints a startup warning only when the store is
+expired *and* its mount is read-only. Make the mount read-only yourself to
+opt into that strict refusal; the default writable mount rotates on first
+use, even when the host CLI has been idle.
 
 ```bash
 docker compose up -d --build
@@ -107,8 +122,18 @@ docker compose logs -f proxy   # wait for "Application startup complete"
 
 Startup fails fast, naming the credential docs, when neither the native
 keyring export nor the live token file is readable. The precedence inside
-the OIDC source is: encrypted `credentials.v1.enc` store, then the configured
-live CLI token file, then the legacy keyring slot (`keyring_pass.cfg`).
+the OIDC source mirrors the CLI's own backend selection: the encrypted
+`credentials.v1.enc` store, then the configured CLI token file
+(`MVIBE_OIDC_TOKENS_FILE`, container mounts), then the legacy keyring slot
+whenever an OS keyring backend exists, and otherwise the CLI's own
+keyring-less default store (`$VIBE_HOME/oidc_tokens.json`). Third-party
+file backends such as keyrings.alt's `PlaintextKeyring` are not OS
+credential stores — the CLI ignores them in favor of its file store, so
+this library does too rather than reading an empty keyring slot and
+reporting signed out. Host-side
+consumers — the OpenCode plugin helper, a directly-run proxy — therefore
+share the headless CLI's session with zero configuration, and rotate it
+under the same protocol as the section below.
 
 Without a mountable CLI home (for example a remote Docker host), snapshot
 export remains available as a fallback — re-run it after each Vibe sign-in

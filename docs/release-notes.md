@@ -1,3 +1,39 @@
+# mvibe 3.4.0 — CLI-store rotation
+
+- **The proxy rotates the headless CLI token store like the Vibe CLI does.**
+  When `MVIBE_OIDC_TOKENS_FILE` (the mounted `$HOME/.vibe/oidc_tokens.json`)
+  holds expired tokens, the proxy no longer fails with the curated `stale`
+  401: it renews them through the CLI's own protocol — the dedicated
+  `.<store>.refresh.lock` is held across the issuer refresh and the commit
+  (30 s budget, then proceeding unlocked like the CLI), the commit takes the
+  sibling `.<store>.lock`, carries the CLI-only `session_id` forward,
+  preserves other entries and the document version, and atomically replaces
+  the file (0600). Compare-and-swap persistence rejects a commit when a peer
+  (host CLI) rotated first, and the fresher peer tokens are served. One
+  rotation chain is shared with the host CLI; the CLI's session is never
+  stranded by a divergent copy.
+- **Read-only mounts keep refusing to rotate, before any issuer call.** A
+  rotation that cannot persist the rotated refresh token would strand the
+  CLI's session, so a read-only store directory fails fast with the existing
+  curated 401; the `--auth-source auto` startup warning now fires only when
+  the store is expired *and* cannot be rotated.
+- **Compose mounts the CLI home writable** for rotation; make `MVIBE_VIBE_DATA`
+  read-only to opt into the strict refusal. `mvibe_auth.api.cli_token_store_writable()`
+  exposes the writability probe.
+- **Host-side consumers discover the CLI's store like the CLI does.** Without
+  an OS keyring backend, the OpenCode plugin helper (and a directly-run
+  proxy) read the CLI's own keyring-less store (`$VIBE_HOME/oidc_tokens.json`)
+  with no configuration, and rotate it under the same protocol — so the direct
+  plugin's `authSource: "oidc"` works on headless hosts and shares the CLI's
+  session instead of demanding a separate browser login.
+- **Host-side discovery ignores third-party file keyring backends.** A host
+  whose only resolvable keyring backend is a keyrings.alt file backend
+  (`PlaintextKeyring` and friends) has no OS credential store: the Vibe CLI
+  keeps its session in `$VIBE_HOME/oidc_tokens.json` there, and the helper now
+  discovers that store too. Previously it read the empty keyring slot instead,
+  reported signed out at OpenCode start, skipped model discovery and never
+  refreshed the CLI's token.
+
 # mvibe 3.3.0 — headless container auth and Responses API relay
 
 For students, researchers and educators only. This is untested, experimental

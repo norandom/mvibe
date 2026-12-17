@@ -95,19 +95,53 @@ async def test_access_only_does_not_refresh_for_stale_id(setup):
 
 
 @pytest.mark.anyio
-async def test_cli_file_store_is_never_refreshed_when_stale(setup, monkeypatch, tmp_path):
-    """The live CLI store belongs to the host CLI: a reader cannot persist a
-    rotated refresh token, so it must fail clearly instead of consuming the
-    CLI's refresh-token rotation and stranding its session."""
+async def test_cli_file_store_read_only_never_rotates(setup, monkeypatch, tmp_path):
+    """A read-only CLI store cannot persist a rotated refresh token: rotating
+    would consume the CLI's refresh-token rotation and strand its session, so
+    the guard fails with the curated error before any issuer call."""
+    import os
     from mvibe_auth import _oidc_credentials as credentials
     from tests.test_credentials import write_cli_tokens_file
-    path = tmp_path / 'oidc_tokens.json'
+    store_dir = tmp_path / 'cli-home'
+    store_dir.mkdir()
+    path = store_dir / 'oidc_tokens.json'
     write_cli_tokens_file(path, tokens(expires_at=NOW - 1, id_token_expires_at=NOW - 1))
     monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(path))
-    with pytest.raises(OidcError, match='token store expired'):
-        await setup.service.access_tokens(require_id_token=True)
+    store_dir.chmod(0o555)
+    try:
+        if hasattr(os, 'getuid') and os.getuid() == 0:
+            pytest.skip('read-only permissions do not bind root')
+        with pytest.raises(OidcError, match='token store expired'):
+            await setup.service.access_tokens(require_id_token=True)
+    finally:
+        store_dir.chmod(0o755)
     assert setup.calls == []
     assert setup.slot.writes == 0
+
+
+@pytest.mark.anyio
+async def test_cli_file_store_rotates_like_the_cli(setup, monkeypatch, tmp_path):
+    """A writable CLI store rotates exactly like the Vibe CLI: the refresh
+    lock is taken, the issuer refreshes, and the rotated tokens commit back
+    into oidc_tokens.json under the CLI's own lock protocol."""
+    import json
+    from mvibe_auth import _oidc_credentials as credentials
+    from tests.test_credentials import write_cli_tokens_file
+    setup.service.client.validated_tokens = AsyncMock(return_value=tokens())
+    store_dir = tmp_path / 'cli-home'
+    store_dir.mkdir()
+    path = store_dir / 'oidc_tokens.json'
+    write_cli_tokens_file(path, tokens(expires_at=NOW - 1, id_token_expires_at=NOW - 1))
+    monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(path))
+    updated = await setup.service.access_tokens(require_id_token=True)
+    assert updated == tokens()
+    assert setup.calls == ['synthetic-refresh']
+    store = json.loads(path.read_text(encoding="utf-8"))
+    entry = json.loads(store['entries']['cli-oidc:v1:tokens'])
+    assert entry['session_id'] == 'synthetic-session'
+    assert store['version'] == 1
+    assert await setup.service.store.reload() == tokens()
+    assert (store_dir / '.oidc_tokens.json.refresh.lock').exists()
 
 
 @pytest.mark.anyio

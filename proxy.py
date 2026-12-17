@@ -38,7 +38,7 @@ from mvibe_proxy.observability import ObserveConfig, ObserveConfigError, OpenObs
 from mvibe_proxy.ratelimit import RateLimitConfig, RateLimitConfigError, UpstreamGate
 from mvibe_proxy import stats as _stats
 from mvibe_proxy.stats import ProxyCounters, StatsConfig, StatsConfigError, UsageObserver
-from mvibe_auth.api import AuthConfig, AuthError, AuthFailure, AuthSession, auth_error_message
+from mvibe_auth.api import AuthConfig, AuthError, AuthFailure, AuthSession, cli_token_store_writable, auth_error_message
 from mvibe_auth.existing_vibe import ExistingVibeSession
 from mvibe_auth.http import VibeAsyncHTTPClient
 import uvicorn
@@ -146,12 +146,12 @@ def _auto_auth_factory() -> AuthSession | ExistingVibeSession:
             'No native Vibe keyring credential and no stored OIDC session. '
             'Export one into MVIBE_KEYRING_DATA (docs/vibe-authentication.md) '
             'or sign in through Vibe first.')
-    if session.stored_token_fresh() is False:
-        # The store is only renewed by the host CLI; a reader that cannot
-        # persist a rotated refresh token serves stale requests 401s.
-        print('WARNING: the mounted Vibe token store is already expired; every '
-              'request fails until Vibe runs on the host that owns it and '
-              'renews the store (see docs/vibe-authentication.md).',
+    if session.stored_token_fresh() is False and not cli_token_store_writable():
+        # A read-only mount cannot rotate: every request fails until the host
+        # Vibe CLI renews the store. A writable store rotates on first use.
+        print('WARNING: the mounted Vibe token store is already expired and its '
+              'mount is read-only; every request fails until Vibe runs on the '
+              'host that owns it and renews the store (see docs/vibe-authentication.md).',
               file=sys.stderr)
     return session
 

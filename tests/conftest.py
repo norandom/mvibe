@@ -117,6 +117,12 @@ def reset_caches():
     credentials = sys.modules.get("mvibe_auth._oidc_credentials")
     if credentials:
         credentials.clear_oidc_token_cache()
+        # The external-effect guards deny keyring.get_keyring, so tests default
+        # to a usable OS keyring backend (the desktop rule); headless tests opt
+        # out by patching _keyring_backend_available to False.
+        if not getattr(credentials, "_test_backend_default", False):
+            credentials._keyring_backend_available = lambda: True
+            credentials._test_backend_default = True
     tls = sys.modules.get("mvibe_auth.http")
     if tls:
         tls.build_ssl_context.cache_clear()

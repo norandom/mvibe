@@ -8,6 +8,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import conftest  # installs pre-import default-deny external-effect guards
 import keyring
 from mvibe_auth import _oidc_credentials as credentials
+# The pre-import guards deny keyring.get_keyring; this worker reads its
+# synthetic encryption key through the patched keyring below, so keep the
+# store's backend selection on the desktop rule.
+credentials._keyring_backend_available = lambda: True
 from mvibe_auth._coordination import MutationCoordinator
 from tests.test_credentials import tokens
 

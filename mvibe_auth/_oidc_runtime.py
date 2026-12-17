@@ -109,8 +109,8 @@ def stored_oidc_token_fresh(config: AuthConfig | None = None) -> bool | None:
 
     None when no matching session is stored or storage cannot be read; never
     refreshes, discovers or starts a login. Lets a container fail fast or warn
-    at startup when its mounted token store has already expired: with a
-    read-only CLI store the proxy can only serve what the host CLI renewed."""
+    at startup when its mounted token store has already expired and cannot be
+    rotated (a read-only mount); a writable CLI store rotates on first use."""
     try:
         config = config if config is not None else AuthConfig.from_env()
         config.require_enabled()
