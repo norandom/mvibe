@@ -53,7 +53,16 @@ export async function setupVibe(ctx: RegistrationContext) {
   // paced and held by it; the host keeps retries disabled below (Req 4.4). Hold warnings
   // carry only the model key and the wait, and only when diagnostics are enabled (Req 5.5).
   const gate = new UpstreamGate(rateLimit, diagnostics ? { warn: (key, waitMs) => console.warn(`Vibe OIDC rate limit hold model=${JSON.stringify(key)} wait_ms=${Math.round(waitMs)}`) } : {});
-  const fetch = createProviderFetch(bridge, audience, globalThis.fetch, { authSource: existingVibe ? "existing-vibe" : "oidc", diagnostics, gate, ...(typeof ctx.options.captureDirectory === "string" ? { captureDirectory: ctx.options.captureDirectory } : {}), captureBody: ctx.options.captureBody === true });
+  const sessions = new Map<string, AbortController>();
+  const sessionSignal = (id: string) => {
+    let controller = sessions.get(id);
+    if (!controller) {
+      controller = new AbortController();
+      sessions.set(id, controller);
+    }
+    return controller.signal;
+  };
+  const fetch = createProviderFetch(bridge, audience, globalThis.fetch, { sessionSignal, authSource: existingVibe ? "existing-vibe" : "oidc", diagnostics, gate, ...(typeof ctx.options.captureDirectory === "string" ? { captureDirectory: ctx.options.captureDirectory } : {}), captureBody: ctx.options.captureBody === true });
   let hostModels: ReadonlyMap<string, unknown> = new Map();
   const catalog = createModelCatalog({ active: () => ctx.integration.connection.active(providerID), reload: () => ctx.provider.reload(), bridge, fetch, baseURL, metadata: () => metadataFromHostCatalog(hostModels, ctx.options.modelMetadata ?? {}), report: message => console.warn(message) });
   const events = new AbortController();
@@ -61,6 +70,8 @@ export async function setupVibe(ctx: RegistrationContext) {
   let closing: Promise<void> | undefined;
   const cleanup = () => closing ??= (async () => {
     events.abort(); catalog.close();
+    for (const controller of sessions.values()) controller.abort();
+    sessions.clear();
     const results = await Promise.allSettled([bridge.dispose(), ...[...registrations].reverse().map(registration => registration.dispose())]);
     if (results.some(result => result.status === "rejected")) throw new BridgeError("cleanup", "Vibe OIDC cleanup failed; restart the provider before retrying.");
   })();
@@ -88,6 +99,19 @@ export async function setupVibe(ctx: RegistrationContext) {
       event.sdk = createOpenAICompatible({ name: "vibe-oidc", baseURL, fetch, transformRequestBody: mistralRequestBody });
     }, { providerID }));
     phase = undefined;
+    // Interruptions must not wait behind credential discovery or a catalog reload.
+    const executions = ctx.event.subscribe({ types: ["session.execution.interrupted", "session.execution.succeeded", "session.execution.failed"], signal: events.signal });
+    void (async () => {
+      try {
+        for await (const event of executions) {
+          if (events.signal.aborted) break;
+          const id = event.data.sessionID;
+          const controller = sessions.get(id);
+          sessions.delete(id);
+          if (event.type === "session.execution.interrupted") controller?.abort();
+        }
+      } catch { if (!events.signal.aborted) console.warn("Vibe OIDC session cancellation unavailable."); }
+    })();
     const updates = ctx.event.subscribe({ types: ["integration.updated", "credential.updated", "credential.switched"], signal: events.signal });
     void (async () => {
       try { for await (const _event of updates) { if (events.signal.aborted) break; await catalog.refresh(); } }

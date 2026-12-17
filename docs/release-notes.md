@@ -2,6 +2,8 @@
 
 - The provider now uses OpenCode CLI and plugin SDK 2.6.1 as its reference pair.
   Host preparation, registration and login tests share the same exact version check.
+- Interrupting an OpenCode session now cancels its primary inference request even
+  when the SDK omits the abort signal. Other sessions continue running.
 - The read-only CLI store test now simulates a denied write on every platform and
   verifies that the helper never attempts token rotation. This fixes the Windows
   test without changing how the helper handles credentials.

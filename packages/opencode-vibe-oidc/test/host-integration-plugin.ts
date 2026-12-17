@@ -18,6 +18,7 @@ export default Plugin.define({ id: "vibe-consumer-integration", async setup(ctx)
   const checks: Record<string, boolean> = {};
   let inference = 0, models = 0, sdkCalls = 0, languageCalls = 0;
   let mode = "text", upstreamFinished = false, cancelled = false;
+  let cancellationID: string | undefined;
   let release: (() => void) | undefined;
   // Gated discovery: every authenticated /models fetch parks on one controllable
   // promise until released, so the run proves registration completed and the
@@ -53,7 +54,7 @@ export default Plugin.define({ id: "vibe-consumer-integration", async setup(ctx)
   const encoder = new TextEncoder();
   // No fallback: every fetch in this host fixture is synthetic or fails closed.
   globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = new Request(input, init);
+    const request = input instanceof Request && !init ? input : new Request(input, init);
     if (process.env.VIBE_TEST_RESOLUTIONS) {
       const lines = readFileSync(process.env.VIBE_TEST_RESOLUTIONS, "utf8").trim().split("\n");
       for (const line of lines.slice(resolvedLines)) {
@@ -101,20 +102,23 @@ export default Plugin.define({ id: "vibe-consumer-integration", async setup(ctx)
     }
     if (mode === "401" || mode === "503") return Response.json({ error: { message: "synthetic rejection" } }, { status: Number(mode) });
     if (!body.stream) return Response.json({ id: "synthetic", object: "chat.completion", created: 0, model: "synthetic-model", choices: [{ index: 0, message: { role: "assistant", content: "synthetic answer" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+    // Only the intended session can satisfy the transport cancellation check.
+    const cancellable = cancellationID !== undefined && metadata.session_id === cancellationID;
+    const onCancel = () => { if (cancellable) cancelled = true; };
     upstreamFinished = false;
     const chunk = (delta: unknown, finish_reason: string | null = null) => encoder.encode("data: " + JSON.stringify({ id: "synthetic", object: "chat.completion.chunk", created: 0, model: "synthetic-model", choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
     return new Response(new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(chunk({ role: "assistant", content: "first synthetic chunk" }));
-        if (mode === "gated") {
+        if (mode === "gated" && !toolResult) {
           controller.enqueue(chunk({ tool_calls: [{ index: 0, id: "synthetic-call", type: "function", function: { name: "synthetic_echo", arguments: '{"sentinel":' } }] }));
           controller.enqueue(chunk({ tool_calls: [{ index: 0, function: { arguments: '"preserved"}' } }] }));
         }
         release = () => { upstreamFinished = true; controller.enqueue(chunk({}, "stop")); controller.enqueue(encoder.encode("data: [DONE]\n\n")); controller.close(); };
-        request.signal.addEventListener("abort", () => { cancelled = true; try { controller.error(new Error("synthetic cancellation")); } catch {} }, { once: true });
-        if (mode !== "gated" && mode !== "cancel") { release(); release = undefined; }
+        request.signal.addEventListener("abort", () => { onCancel(); try { controller.error(new Error("synthetic cancellation")); } catch {} }, { once: true });
+        if ((mode !== "gated" || toolResult) && mode !== "cancel") { release(); release = undefined; }
       },
-      cancel() { cancelled = true; },
+      cancel: onCancel,
     }), { headers: { "content-type": "text/event-stream" } });
   }, { preconnect() {} });
   let cleanup: (() => Promise<void>) | undefined;
@@ -258,34 +262,40 @@ export default Plugin.define({ id: "vibe-consumer-integration", async setup(ctx)
     assert.equal(auxiliaryRequests[0]!.metadata.call_type, "secondary_call");
     assert.equal(auxiliaryRequests[0]!.metadata.client_name, "opencode");
     checks.nativeRequestMetadata = true;
-    mode = "gated";
+    mode = "cancel";
+    const cancellationSession = await ctx.session.create({ title: "synthetic cancellation", model });
+    cancellationID = cancellationSession.id;
     const session = await ctx.session.create({ title: "synthetic integration", model });
     const events = new AbortController();
-    let first = false, toolInput = false, nativeToolID = "";
+    let cancellationStarted = false, first = false, completed = false, toolInput = false, nativeToolID = "";
     const observation = (async () => {
       for await (const event of ctx.event.subscribe({ signal: events.signal })) {
-        const serialized = JSON.stringify(event);
-        if (event.type === "session.text.delta" && serialized.includes("first synthetic chunk")) { assert.equal(upstreamFinished, false); first = true; }
+        if (event.type === "session.execution.succeeded" && event.data.sessionID === session.id) completed = true;
+        if (event.type === "session.text.delta" && event.data.delta.includes("first synthetic chunk")) {
+          if (event.data.sessionID === cancellationSession.id) cancellationStarted = true;
+          if (event.data.sessionID === session.id && !first) { assert.equal(upstreamFinished, false); first = true; }
+        }
         if (event.type === "session.tool.input.started" && event.data.name === "synthetic_echo") nativeToolID = event.data.id;
         if (event.type === "session.tool.input.ended" && event.data.id === nativeToolID) {
           assert.deepEqual(JSON.parse(event.data.text), { sentinel: "preserved" }); toolInput = true;
         }
       }
     })();
+    // Exercise interruption before the tool call can trigger a continuation.
+    await ctx.session.prompt({ sessionID: cancellationSession.id, text: "synthetic" });
+    await wait(() => cancellationStarted, "cancellable native stream started");
+    await ctx.session.interrupt({ sessionID: cancellationSession.id });
+    await wait(() => cancelled, "host cancellation reaches transport");
+    checks.cancellation = true;
+    mode = "gated";
     await ctx.session.prompt({ sessionID: session.id, text: "synthetic" });
     await wait(() => first, "first host stream chunk before upstream completes");
     checks.incrementalStream = true;
     release?.(); release = undefined;
     await wait(() => toolInput, "tool call arguments preserved in native host stream events");
     checks.toolCallPayload = true;
-    await ctx.session.interrupt({ sessionID: session.id });
-    mode = "cancel"; cancelled = false; first = false;
-    const cancellationSession = await ctx.session.create({ title: "synthetic cancellation", model });
-    await ctx.session.prompt({ sessionID: cancellationSession.id, text: "synthetic" });
-    await wait(() => first, "cancellable native stream started");
-    await ctx.session.interrupt({ sessionID: cancellationSession.id });
-    await wait(() => cancelled, "host cancellation reaches transport");
-    checks.cancellation = true;
+    // Finish the tool continuation before measuring retries on unrelated requests.
+    await wait(() => completed, "native tool session completed");
     events.abort(); await observation;
     for (const status of ["401", "503"]) {
       mode = status;

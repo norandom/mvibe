@@ -7,6 +7,7 @@ import { Model, Provider } from "@opencode/plugin";
 
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { setupVibe } from "../src/index.js";
+import { REQUEST_CONTEXT_HEADER } from "../src/request-context.js";
 import type { RegistrationContext } from "../src/index.js";
 import { BridgeError, StdioBridge } from "../src/bridge.js";
 import fixture from "./synthetic-plugin.js";
@@ -250,6 +251,45 @@ async function sdkFetchOf(f: ReturnType<typeof registrationFixture>): Promise<{ 
   await (hook!.callback as (sdkEvent: SdkHookEvent) => Promise<void>)(event);
   return { fetch: event.options.fetch as typeof globalThis.fetch, maxRetries: event.options.maxRetries };
 }
+
+test("host interruption cancels only the active primary stream and leaves the next turn usable", async () => {
+  const f = registrationFixture();
+  const interrupt = Promise.withResolvers<void>();
+  const handled = Promise.withResolvers<void>();
+  const subscribe = async function* (options: { types: string[] }) {
+    if (!options.types.includes("session.execution.interrupted")) return;
+    await interrupt.promise;
+    yield { type: "session.execution.interrupted", data: { sessionID: "one" } };
+    handled.resolve();
+  };
+  const sent: Request[] = [];
+  const boundaries = fakeBoundaries(async request => { sent.push(request); return new Response("synthetic"); });
+  let cleanup: (() => Promise<void>) | undefined;
+  try {
+    cleanup = await setupVibe({ ...f.ctx, event: { subscribe } as unknown as RegistrationContext["event"] });
+    const sdk = await sdkFetchOf(f);
+    const send = async (session_id: string, purpose = "agent") => {
+      const headers = { ...chatInit.headers, [REQUEST_CONTEXT_HEADER]: JSON.stringify({ session_id, purpose }) };
+      await sdk.fetch(chatURL, { ...chatInit, headers });
+      return sent.at(-1)!.signal;
+    };
+    const first = await send("one");
+    const other = await send("two");
+    const title = await send("one", "title");
+    interrupt.resolve();
+    await handled.promise;
+    expect(first.aborted).toBe(true);
+    expect(other.aborted).toBe(false);
+    expect(title.aborted).toBe(false);
+    expect((await send("one")).aborted).toBe(false);
+    await cleanup();
+    expect(other.aborted).toBe(true);
+  } finally {
+    interrupt.resolve();
+    boundaries.restore();
+    await cleanup?.();
+  }
+});
 
 test("an invalid rateLimit option fails setup naming the field before any registration phase", async () => {
   const f = gatedSetup({ requestsPerSecond: "fast" });

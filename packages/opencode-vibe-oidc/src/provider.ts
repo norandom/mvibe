@@ -10,7 +10,7 @@ import { createGateRecord, MODELS_KEY, type GateRecord, type UpstreamGate } from
 export type ProviderFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 /** `gate` schedules every upstream attempt (pacing, rate-limit holds and re-sends);
  * without one, each fetch sends exactly once. */
-export type ProviderFetchOptions = CaptureOptions & { diagnostics?: boolean; authSource?: "existing-vibe" | "oidc"; capture?: ReturnType<typeof createHttpCapture>; gate?: Pick<UpstreamGate, "run"> };
+export type ProviderFetchOptions = CaptureOptions & { sessionSignal?: (sessionID: string) => AbortSignal; diagnostics?: boolean; authSource?: "existing-vibe" | "oidc"; capture?: ReturnType<typeof createHttpCapture>; gate?: Pick<UpstreamGate, "run"> };
 const credentialHeaders = new Set(["authorization", "x-external-organization-id", "x-external-workspace-id"]);
 const clientMetadataHeaders = new Set(["user-agent"]);
 const EMBEDDINGS_KEY = "embeddings";
@@ -80,6 +80,12 @@ export function createProviderFetch(bridge: Pick<StdioBridge, "request">, audien
         try { requestContext = JSON.parse(encodedContext) as RequestContext; }
         catch { throw new BridgeError("context", "Invalid private request context."); }
       }
+      // Some OpenCode hosts interrupt the session without signalling the SDK.
+      // Keep both cancellation paths active through queueing, retries and streaming.
+      const sessionSignal = requestContext?.purpose === "agent" && requestContext.session_id
+        ? options.sessionSignal?.(requestContext.session_id) : undefined;
+      const activeSignal = sessionSignal ? AbortSignal.any([request.signal, sessionSignal]) : request.signal;
+      signal = activeSignal;
       // The caller's body is read once, before any attempt; every attempt sends these
       // bytes again. Response bodies remain streaming.
       const original = request.body === null ? undefined : await request.clone().arrayBuffer();
@@ -104,11 +110,11 @@ export function createProviderFetch(bridge: Pick<StdioBridge, "request">, audien
       // One upstream attempt: a fresh snapshot, the header policy, a new outbound
       // Request and one send. It returns the upstream response unread and unwrapped.
       const attempt = async (): Promise<Response> => {
-        if (request.signal.aborted) throw new BridgeError("cancelled");
+        if (activeSignal.aborted) throw new BridgeError("cancelled");
         diagnostic.phase = "authentication";
         diagnostic.hint = authenticationHint;
-        const snapshot = await bridge.request("resolve", { target_url: target.href, ...(chat ? { request_context: requestContext } : {}) }, request.signal);
-        if (request.signal.aborted) throw new BridgeError("cancelled");
+        const snapshot = await bridge.request("resolve", { target_url: target.href, ...(chat ? { request_context: requestContext } : {}) }, activeSignal);
+        if (activeSignal.aborted) throw new BridgeError("cancelled");
         if (snapshot.target !== target.href || !Number.isFinite(snapshot.expires_at) || snapshot.expires_at <= Date.now() / 1000) throw new BridgeError("snapshot", "Authentication helper returned an unusable request snapshot.");
         if (chat && !snapshot.metadata) throw new BridgeError("setup", "Native request metadata is unavailable; install matching library and provider versions.");
         const headers = new Headers(request.headers);
@@ -124,11 +130,11 @@ export function createProviderFetch(bridge: Pick<StdioBridge, "request">, audien
           attributable.metadata = { ...(attributable.metadata as Record<string, unknown> | undefined), ...snapshot.metadata };
           attributed = JSON.stringify(attributable);
         }
-        if (request.signal.aborted) throw new BridgeError("cancelled");
+        if (activeSignal.aborted) throw new BridgeError("cancelled");
         if (attributed !== undefined) headers.delete("content-length");
         const body = attributed ?? original;
         // Rebuilt for every attempt; the original cancellation signal stays linked.
-        const outbound = new Request(request.url, { method: request.method, headers, redirect: "manual", signal: request.signal, ...(body === undefined ? {} : { body }) });
+        const outbound = new Request(request.url, { method: request.method, headers, redirect: "manual", signal: activeSignal, ...(body === undefined ? {} : { body }) });
         // Bun can inherit source headers when an empty Headers override is used.
         // Enforce removal on the final Request as well as the replacement set.
         outbound.headers.delete(REQUEST_CONTEXT_HEADER);
@@ -137,7 +143,7 @@ export function createProviderFetch(bridge: Pick<StdioBridge, "request">, audien
         try { captured = capture.request(outbound, attributed, snapshot.headers); }
         catch { /* All capture work is best effort, including sanitization. */ }
         const captureFailure = () => { try { captured?.failed(); } catch { /* Best effort. */ } };
-        if (request.signal.aborted) { captureFailure(); throw new BridgeError("cancelled"); }
+        if (activeSignal.aborted) { captureFailure(); throw new BridgeError("cancelled"); }
         let response: Response;
         try { response = await transport(outbound); }
         catch (error) { captureFailure(); throw error; }
@@ -148,7 +154,7 @@ export function createProviderFetch(bridge: Pick<StdioBridge, "request">, audien
       if (options.gate === undefined) response = await attempt();
       else {
         record = createGateRecord();
-        response = await options.gate.run(gateKey(diagnostic.endpoint, model), attempt, request.signal, record);
+        response = await options.gate.run(gateKey(diagnostic.endpoint, model), attempt, activeSignal, record);
       }
       diagnostic.status = response.status;
       diagnostic.phase = "response_headers";
