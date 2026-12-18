@@ -1,3 +1,18 @@
+# mvibe 3.5.0 — the headless CLI's session in the keyring OIDC slot
+
+- **The OIDC helper now reads a Vibe CLI that carries its `session_id`
+  addition in the keyring slot.** A headless-capable Vibe CLI writes its
+  CLI-only `session_id` field into the legacy keyring slot
+  (`ai.mistral.vibe.oidc`) as well as into its keyring-less file store. The
+  strict token schema rejected that document, so the helper answered every
+  status request with a retryable storage error and the provider registered
+  an empty model list. The keyring-slot load now strips `session_id` exactly
+  like a CLI file-store entry, so `authSource: "oidc"` shares the CLI's
+  session on a desktop OS keyring instead of surfacing a transient error.
+- The legacy keyring slot stays the documented one-time import; token
+  rotations still commit to the separate encrypted store.
+- A regression test loads a keyring-slot document that carries `session_id`.
+
 # mvibe 3.4.1 — OpenCode 2.6.1 and portable release checks
 
 - The provider now uses OpenCode CLI and plugin SDK 2.6.1 as its reference pair.

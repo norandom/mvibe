@@ -83,6 +83,18 @@ async def test_cli_tokens_file_unset_keeps_the_legacy_slot(slot, monkeypatch, tm
 
 
 @pytest.mark.anyio
+async def test_legacy_slot_with_cli_session_id_still_loads(slot, monkeypatch):
+    """The headless-capable Vibe CLI also carries its ``session_id`` addition in
+    the keyring slot; the documented legacy import must tolerate it like a CLI
+    file-store entry instead of surfacing an unusable credential store."""
+    monkeypatch.delenv(credentials._CLI_TOKENS_FILE_ENV, raising=False)
+    entry = json.loads(tokens().model_dump_json())
+    entry["session_id"] = "synthetic-session"
+    slot.legacy = json.dumps(entry)
+    assert await OidcCredentialStore().reload() == tokens()
+
+
+@pytest.mark.anyio
 async def test_configured_but_unreadable_cli_tokens_file_is_never_signed_out(slot, monkeypatch, tmp_path):
     monkeypatch.setenv(credentials._CLI_TOKENS_FILE_ENV, str(tmp_path / "absent.json"))
     with pytest.raises(OidcStorageError) as error:

@@ -556,6 +556,11 @@ class OidcCredentialStore:
                 if raw is None and configured is None:
                     if _keyring_backend_available():
                         raw = keyring.get_password(_KEYRING_SERVICE, _KEYRING_ENTRY)
+                        if raw is not None:
+                            # A headless-capable Vibe CLI carries its session_id
+                            # addition in this slot too; strip it exactly like a
+                            # CLI file-store entry before the strict validation.
+                            raw = _strip_cli_session_id(raw)
                         source = "keyring" if raw is not None else None
                     else:
                         _cli_store_path = _default_cli_store_file()
